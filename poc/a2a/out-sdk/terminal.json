@@ -1,1 +1,0 @@
-{"jsonrpc":"2.0","id":"a2","error":{"code":-32004,"message":"Task e5c818b1-6534-4566-8dfe-89b4c544799e is in a terminal state (3) and cannot be modified.","data":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_OPERATION","domain":"a2a-protocol.org"}]}}
