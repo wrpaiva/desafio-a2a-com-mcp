@@ -1,0 +1,20 @@
+{
+  "name": "agente",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agente A2A (JSON-RPC sobre HTTP) que atua como host/cliente MCP.",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "start": "node --enable-source-maps --env-file-if-exists=../.env dist/main.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

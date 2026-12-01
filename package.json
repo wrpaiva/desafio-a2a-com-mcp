@@ -1,0 +1,33 @@
+{
+  "name": "desafio-a2a-com-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A Ponte: agente A2A (agente/) + servidor MCP (servidor-mcp/) com MRTR.",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "servidor-mcp",
+    "agente"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start:mcp": "node --enable-source-maps --env-file-if-exists=.env servidor-mcp/dist/main.js",
+    "start:agente": "node --enable-source-maps --env-file-if-exists=.env agente/dist/main.js",
+    "validar": "python3 validador/validar.py --agente http://localhost:7300 --mcp http://localhost:7301"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vite": "8.4.0",
+    "vitest": "4.1.12"
+  }
+}
