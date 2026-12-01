@@ -13,7 +13,7 @@ O agente não usa LLM. Ele interpreta um pedido em formato fixo e decide por reg
 
 - Node.js 24 ou superior, com npm. Foi testado com Node 24 (CI) e Node 25.9.0 (local, npm 11.12.1).
 - Python 3.10 ou superior, só para o validador. Testado com 3.12.
-- `curl`, para os exemplos manuais.
+- `curl` e `bash`, para os exemplos manuais e para `scripts/validar.sh` (que usa `/dev/tcp`). Testado em Linux; no macOS deve funcionar igual, e no Windows use WSL.
 
 ### Instalação e build (a partir de um clone limpo)
 
@@ -80,7 +80,7 @@ Alternativa em um comando: `npm run validar:local` (`scripts/validar.sh`). O scr
 
 ### Fluxo manual do avaliador (comandos testados)
 
-Rode com os dois processos recém-iniciados, a partir da raiz do repositório.
+Rode com os dois processos recém-iniciados, a partir da raiz do repositório, **num único shell bash**: o bloco dos passos 11 a 13 reutiliza a variável `$T` criada no primeiro bloco e usa um array bash (`H=(...)`).
 
 ```bash
 # passo 3: Agent Card
@@ -114,7 +114,7 @@ No stderr do servidor MCP, esse fluxo aparece assim: todos os requests da Task t
 [mcp] method=tools/call id=3 name=reservar_sala traceparent=00-4bf92f3577b34da6a3ce929d0e0e4736-8eaba5affdca0706-01
 ```
 
-Os passos 11 a 13 vão direto ao servidor MCP:
+Os passos 11 a 13 vão direto ao servidor MCP. Como o passo 8 já reservou a `sala-mirante`, o `input_required` do passo 11 oferece só `sala-fusca` (o `enum` tem uma entrada), o que é o comportamento esperado.
 
 ```bash
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
@@ -225,7 +225,7 @@ sequenceDiagram
 
 Nenhuma delas impediu um requisito. Todas foram verificadas nos pacotes instalados.
 
-**(a) `@a2a-js/sdk` 1.3.0 trata request sem header `A2A-Version` como v0.3.** O validador e os wires nunca mandam esse header. Com o card declarando só `protocolVersion: "1.0"`, todo `SendMessage` e todo `GetTask` voltou `-32009 VersionNotSupported` na POC da fase 00. Por isso o SDK não foi usado, e ele não é dependência da entrega. Trecho de `node_modules/@a2a-js/sdk/dist/server/express/index.js`:
+**(a) `@a2a-js/sdk` 1.3.0 trata request sem header `A2A-Version` como v0.3.** O validador e os wires nunca mandam esse header. Com o card declarando só `protocolVersion: "1.0"`, todo `SendMessage` e todo `GetTask` voltou `-32009 VersionNotSupported` na POC da fase 00. Por isso o SDK não foi usado, e ele **não é dependência da entrega**: o trecho abaixo vem do pacote instalado na POC da fase 00 (`npm i @a2a-js/sdk@1.3.0` para conferir), arquivo `node_modules/@a2a-js/sdk/dist/server/express/index.js`:
 
 ```js
 // l. 2069
@@ -333,6 +333,8 @@ par reservar_sala de uma reserva pausada e retomada (ids diferentes):
 ok: o segredo nao aparece em nenhum log
 ```
 
+Os números de linha acima são do stderr gravado por `scripts/validar.sh`. Com `npm run start:mcp`, o Node 25 imprime antes um aviso `.env not found`, e as linhas ficam deslocadas em uma.
+
 ## Estrutura do repositório
 
 ```
@@ -343,6 +345,7 @@ ok: o segredo nao aparece em nenhum log
 ├── scripts/validar.sh   validador oficial contra processos recem-iniciados + evidencias do log
 ├── .github/workflows/   CI: build, lint, typecheck, testes, validador e checagem dos arquivos protegidos
 ├── .env.example         modelo de configuracao (sem segredo)
+├── CLAUDE.md            notas de arquitetura para assistentes de codigo (nao e necessario para rodar)
 ├── dados/               (inalterado) salas, reservas iniciais e politica de uso
 ├── validador/           (inalterado) validar.py
 └── exemplos/            (inalterado) wire/01..11

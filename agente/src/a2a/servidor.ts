@@ -1,8 +1,7 @@
 /**
  * Transporte A2A v1.0, binding JSON-RPC 2.0, escrito a mao sobre `node:http`
  * (sem @a2a-js/sdk: ele trata request sem header `A2A-Version` como v0.3, e o
- * validador nunca manda esse header). Mesma abordagem validada na POC
- * (poc/a2a/manual-server.mjs).
+ * validador nunca manda esse header; ver README, "Limitacoes dos SDKs").
  *
  * - `GET /.well-known/agent-card.json` -> 200 com o Agent Card.
  * - `POST /a2a` -> JSON-RPC: `SendMessage` e `GetTask`, sincronos, resposta em

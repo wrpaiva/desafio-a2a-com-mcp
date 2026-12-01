@@ -4,7 +4,7 @@
  * da fabrica, como singleton do processo.
  *
  * Validacao de _meta, headers espelhados, capabilities, tool/resource desconhecido
- * e requestState adulterado/expirado ficam a cargo do SDK (evidencia em docs/POC-MCP.md).
+ * e requestState adulterado/expirado ficam a cargo do SDK (ver README, "Decisoes tecnicas").
  */
 import {
   createMcpHandler,
