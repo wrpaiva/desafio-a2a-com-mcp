@@ -1,31 +1,29 @@
 /**
- * Ponto de entrada do servidor-mcp.
+ * Ponto de entrada do servidor-mcp: Streamable HTTP stateless em /mcp (porta 7301).
  *
- * Fase 01: placeholder. Escuta na porta configurada e responde 501 em /mcp.
- * O transporte MCP (SDK oficial, Streamable HTTP stateless) entra na fase 02.
+ * Unico lugar que liga o dominio real (criarServicoSalas) a camada MCP.
  */
-import { createServer } from 'node:http';
 import { carregarConfig, ErroConfiguracao, type ConfigServidorMcp } from './config.js';
+import { criarServicoSalas } from './domain/index.js';
+import { CAMINHO_MCP, criarServidorHttp } from './protocol/http.js';
+import { criarCodecRequestState } from './protocol/request-state.js';
+import { criarHandlerMcp } from './server.js';
 
 function iniciar(config: ConfigServidorMcp): void {
-  const servidor = createServer((req, res) => {
-    const caminho = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (caminho === '/mcp') {
-      res.writeHead(501, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ erro: 'nao implementado (fase 01)' }));
-      return;
-    }
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ erro: 'nao encontrado' }));
-  });
+  // Singletons do processo: estado de dominio e codec do requestState.
+  const servico = criarServicoSalas();
+  const codec = criarCodecRequestState(config.requestStateSecret);
+  const handler = criarHandlerMcp({ servico, codec });
+  const servidor = criarServidorHttp({ handler });
 
   servidor.listen(config.porta, () => {
-    process.stderr.write(`[servidor-mcp] ouvindo em http://localhost:${config.porta}/mcp\n`);
+    process.stderr.write(`[servidor-mcp] ouvindo em http://localhost:${config.porta}${CAMINHO_MCP}\n`);
   });
 
   const encerrar = (sinal: NodeJS.Signals): void => {
     process.stderr.write(`[servidor-mcp] ${sinal} recebido, encerrando\n`);
-    servidor.close(() => process.exit(0));
+    void handler.close().finally(() => servidor.close(() => process.exit(0)));
+    servidor.closeAllConnections();
   };
   process.once('SIGINT', encerrar);
   process.once('SIGTERM', encerrar);
