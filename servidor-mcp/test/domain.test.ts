@@ -187,6 +187,47 @@ describe('reservar', () => {
   });
 });
 
+describe('reservar com salaBase (retry MRTR: alternativas relativas ao pedido original)', () => {
+  it('sala escolhida ocupada: alternativas usam a capacidade da salaBase, nao a da escolhida', () => {
+    const servico = criarServicoSalas();
+    servico.reservar(reserva('sala-mirante', '14:00', '15:00', 'Outro'));
+    // sem salaBase: mirante (20) e a maior sala, nao ha alternativa
+    expect(mensagemDe(() => servico.reservar(reserva('sala-mirante', '14:00', '15:00')))).toBe(MENSAGENS.semAlternativa);
+    // com salaBase garagem (12): fusca (12) atende; garagem (base, ocupada) e mirante (ocupada) ficam de fora
+    expect(servico.reservar(reserva('sala-mirante', '14:00', '15:00'), { salaBase: 'sala-garagem' })).toEqual({
+      tipo: 'conflito',
+      alternativas: ['sala-fusca'],
+    });
+  });
+
+  it('nada livre com capacidade >= a da salaBase: semAlternativa', () => {
+    const servico = criarServicoSalas();
+    servico.reservar(reserva('sala-mirante', '14:00', '15:00', 'Outro'));
+    servico.reservar(reserva('sala-fusca', '14:00', '15:00', 'Outro'));
+    expect(mensagemDe(() => servico.reservar(reserva('sala-mirante', '14:00', '15:00'), { salaBase: 'sala-garagem' }))).toBe(
+      MENSAGENS.semAlternativa,
+    );
+  });
+
+  it('sala escolhida livre: cria nela, salaBase nao interfere', () => {
+    const r = criarServicoSalas().reservar(reserva('sala-fusca', '14:00', '15:00'), { salaBase: 'sala-garagem' });
+    expect(r.tipo === 'criada' && r.reserva.sala).toBe('sala-fusca');
+  });
+
+  it('validacoes continuam sobre o pedido, na mesma ordem; salaBase inexistente so pesa no conflito', () => {
+    const servico = criarServicoSalas();
+    expect(mensagemDe(() => servico.reservar(reserva('sala-x', '14:00', '15:00'), { salaBase: 'sala-y' }))).toBe(
+      MENSAGENS.salaInexistente('sala-x'),
+    );
+    expect(mensagemDe(() => servico.reservar(reserva('sala-garagem', '15:00', '14:00'), { salaBase: 'sala-y' }))).toBe(
+      MENSAGENS.intervalo,
+    );
+    expect(mensagemDe(() => servico.reservar(reserva('sala-garagem', '14:00', '15:00'), { salaBase: 'sala-y' }))).toBe(
+      MENSAGENS.salaInexistente('sala-y'),
+    );
+  });
+});
+
 describe('politica', () => {
   it('extrai a versao da primeira linha e devolve o texto integral', () => {
     const p = criarServicoSalas().politica();

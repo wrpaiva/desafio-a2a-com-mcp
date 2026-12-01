@@ -4,7 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-This is the "A Ponte" challenge (MBA Full Cycle, MCP + A2A course), delivered on the fork `wrpaiva/desafio-a2a-com-mcp` (`origin`; `upstream` is devfullcycle). Phases 00–03 are done: servidor-mcp is complete, and validator checks 01–20 pass. The MRTR seam is in `servidor-mcp/src/tools/conflito-reserva.ts`, called from `reservar-sala.ts`. `agente/` still has only config and a placeholder `main.ts` that answers 501. Planning docs live in `docs/`, which is gitignored and local only: `SDR-001.md` (RF-001..RF-026), `IMPLEMENTATION-PLAN.md` (phases and gates), `TEST-PLAN.md` (CT-xxx), `MATRIZ-VERIFICACOES.md` (each of the 36 validator checks, its exact pass condition and its pitfalls; read it before implementing an endpoint), and `POC-MCP.md` / `POC-A2A.md` (phase 00 evidence). `poc/` holds the throwaway POC code, which can serve as a reference for the SDK APIs.
+This is the "A Ponte" challenge (MBA Full Cycle, MCP + A2A course), delivered on the fork `wrpaiva/desafio-a2a-com-mcp` (`origin`; `upstream` is devfullcycle). Phases 00–07 are done, and the official validator passes 36/36.
+- **MCP side of the bridge:** `servidor-mcp/src/tools/conflito-reserva.ts`, called from `reservar-sala.ts`.
+- **Agent side:** `agente/src/bridge/comum.ts` `aplicarResultado` turns `input_required` into `TASK_STATE_INPUT_REQUIRED`, and `agente/src/bridge/continuacao.ts` `continuarTarefa` → `retomarTool` sends the requestState back. Comments marked `A PONTE (ida)` and `A PONTE (volta)` flag both points, and `bridge/index.ts` has an overview header.
+
+What remains is phase 08: the README, a clean-clone check and the push. Planning docs live in `docs/`, which is gitignored and local only: `SDR-001.md` (RF-001..RF-026), `IMPLEMENTATION-PLAN.md` (phases and gates), `TEST-PLAN.md` (CT-xxx), `MATRIZ-VERIFICACOES.md` (each of the 36 validator checks, its exact pass condition and its pitfalls; read it before implementing an endpoint), and `POC-MCP.md` / `POC-A2A.md` (phase 00 evidence). `poc/` holds the throwaway POC code, which can serve as a reference for the SDK APIs.
 
 Stack decisions from phase 00:
 - **servidor-mcp:** official SDK `@modelcontextprotocol/server` 2.4.0 + `@modelcontextprotocol/node` 2.1.2.
@@ -33,8 +37,9 @@ npm ci
 npm run build        # tsc -p tsconfig.build.json in each workspace (src only)
 npm run typecheck    # tsc -p tsconfig.json (src + test, noEmit)
 npm run lint         # eslint . (type-aware; ignores poc/, docs/, protected dirs)
-npm test             # unit tests only (excludes the e2e project; ~2s)
-npm run test:e2e     # build + black-box e2e: spawns servidor-mcp/dist on an ephemeral port (servidor-mcp/test/e2e/*.e2e.ts)
+npm test             # unit tests only: --project servidor-mcp --project agente (~2s). Vitest's '!project' negation does NOT filter, so list the unit projects explicitly
+npm run test:e2e     # build + e2e projects servidor-mcp-e2e, agente-e2e, sistema-e2e (e2e/*.e2e.ts spawns BOTH dist processes on ephemeral ports)
+npm run validar:local # scripts/validar.sh: fresh MCP + agent on 7300/7301, official validator (must be 36/36), prints log evidence, checks the secret never hits logs
 npx vitest run servidor-mcp/test/config.test.ts -t "segredo ausente"   # single file / single test
 npx vitest run --project agente                                        # single workspace
 npm run start:mcp    # node servidor-mcp/dist/main.js, loads .env if present (needs REQUEST_STATE_SECRET)

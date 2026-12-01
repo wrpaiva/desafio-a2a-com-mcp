@@ -13,14 +13,15 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "typecheck": "npm run typecheck --workspaces",
+    "typecheck": "npm run typecheck --workspaces && tsc -p e2e/tsconfig.json",
     "lint": "eslint .",
-    "test": "vitest run --project '!servidor-mcp-e2e' --project '!agente-e2e'",
-    "test:e2e": "npm run build && vitest run --project servidor-mcp-e2e --project agente-e2e",
+    "test": "vitest run --project servidor-mcp --project agente",
+    "test:e2e": "npm run build && vitest run --project servidor-mcp-e2e --project agente-e2e --project sistema-e2e",
     "test:watch": "vitest",
     "start:mcp": "node --enable-source-maps --env-file-if-exists=.env servidor-mcp/dist/main.js",
     "start:agente": "node --enable-source-maps --env-file-if-exists=.env agente/dist/main.js",
-    "validar": "python3 validador/validar.py --agente http://localhost:7300 --mcp http://localhost:7301"
+    "validar": "python3 validador/validar.py --agente http://localhost:7300 --mcp http://localhost:7301",
+    "validar:local": "bash scripts/validar.sh"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

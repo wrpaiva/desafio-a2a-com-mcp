@@ -1,6 +1,6 @@
 import type { CallToolResult, InputRequiredResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { ErroDominio, type PedidoReserva, type ResultadoReserva, type ServicoSalas } from '../domain/contrato.js';
+import { ErroDominio, type OpcoesReserva, type PedidoReserva, type ResultadoReserva, type ServicoSalas } from '../domain/contrato.js';
 import {
   lerEscolha,
   lerEstadoSelado,
@@ -71,9 +71,14 @@ async function retomar(
     case 'invalida':
       return pedirDeNovo(codec, ctx, estado);
     case 'aceita':
-      // A sala escolhida pode ter sido ocupada nesse meio tempo: o dominio decide de novo.
-      return tentarReservar(servico, { ...estado.pedido, sala: escolha.sala }, (alternativas) =>
-        pedirDeNovo(codec, ctx, { ...estado, alternativas: [...alternativas] }),
+      // A sala escolhida pode ter sido ocupada nesse meio tempo: o dominio decide de novo, com
+      // as alternativas relativas a sala pedida originalmente (salaBase). O estado reemitido
+      // continua selando o pedido original, entao um novo retry mantem a mesma base.
+      return tentarReservar(
+        servico,
+        { ...estado.pedido, sala: escolha.sala },
+        (alternativas) => pedirDeNovo(codec, ctx, { ...estado, alternativas: [...alternativas] }),
+        { salaBase: estado.pedido.sala },
       );
   }
 }
@@ -82,10 +87,11 @@ async function tentarReservar(
   servico: ServicoSalas,
   pedido: PedidoReserva,
   emConflito: (alternativas: readonly string[]) => Promise<InputRequiredResult>,
+  opcoes?: OpcoesReserva,
 ): Promise<Resposta> {
   let resultado: ResultadoReserva;
   try {
-    resultado = servico.reservar(pedido);
+    resultado = opcoes === undefined ? servico.reservar(pedido) : servico.reservar(pedido, opcoes);
   } catch (erro) {
     if (erro instanceof ErroDominio) return resultadoErro(erro.message);
     throw erro;

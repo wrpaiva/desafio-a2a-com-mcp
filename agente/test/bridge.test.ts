@@ -9,6 +9,7 @@ import {
 } from '../src/mcp/contrato.js';
 import { CODIGOS_A2A, ErroA2A, type ParamsEnviarMensagem, type Tarefa } from '../src/task/contrato.js';
 import { gerarIdSequencial } from '../src/task/ids.js';
+import { LIMITE_REPETICOES_NO_HISTORICO } from '../src/task/registro.js';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const TRACEPARENT = `00-${TRACE_ID}-00f067aa0ba902b7-01`;
@@ -413,5 +414,122 @@ describe('continuacao (MRTR)', () => {
     const r1 = await p1;
     expect(r1.status.state).toBe('TASK_STATE_COMPLETED');
     expect(chamadas.filter((c) => c.metodo === 'retomarTool')).toHaveLength(1);
+  });
+});
+
+describe('continuacao: MCP fora do ar (erro de transporte)', () => {
+  const transporte = () => new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ${SENTINELA}`, undefined, true);
+
+  it('volta para INPUT_REQUIRED com a mesma linha de alternativas e o mesmo pendente; reenviar a escolha conclui', async () => {
+    let fora = true;
+    const { s, chamadas, logs } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca', 'sala-mirante']);
+      if (fora) throw transporte();
+      return reservado(c.argumentos ?? {}, 'sala-fusca');
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), { traceparent: TRACEPARENT });
+    const r1 = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r1.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+    expect(textoStatus(r1)).toBe(textoStatus(t));
+    expect(textoStatus(r1)).toBe('alternativas: sala-fusca, sala-mirante');
+    expect(r1.history.at(-1)).toEqual(r1.status.message);
+    for (const corpo of [JSON.stringify(r1), logs.join('\n')]) expect(corpo).not.toContain(SENTINELA);
+    expect(logs.some((l) => l.startsWith('mcp.indisponivel'))).toBe(true);
+
+    fora = false;
+    const r2 = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r2.status.state).toBe('TASK_STATE_COMPLETED');
+    const retries = chamadas.filter((c) => c.metodo === 'retomarTool');
+    expect(retries).toHaveLength(2); // nenhum retry automatico
+    expect(retries.map((c) => [c.chave, c.requestState])).toEqual([
+      ['k-sala', SENTINELA],
+      ['k-sala', SENTINELA],
+    ]);
+  });
+
+  it('recusar com MCP fora do ar tambem volta a pausa (decline pode ser reenviado)', async () => {
+    const { s } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-mirante']);
+      throw transporte();
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=recusar', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+    expect(textoStatus(r)).toBe('alternativas: sala-mirante');
+  });
+
+  it('continuacao concorrente ainda e recusada enquanto a primeira esta no ar, mesmo que ela falhe por transporte', async () => {
+    let falhar!: () => void;
+    const { s } = servico((c) =>
+      c.metodo === 'chamarTool'
+        ? pausa(['sala-fusca', 'sala-mirante'])
+        : new Promise<ResultadoTool>((_r, rej) => (falhar = () => rej(transporte()))),
+    );
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const p1 = s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    const e = await s.enviarMensagem(pedido('escolha=sala-mirante', { taskId: t.id }), {}).catch((x: unknown) => x);
+    expect((e as ErroA2A).codigo).toBe(CODIGOS_A2A.unsupportedOperation);
+    falhar();
+    expect((await p1).status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+  });
+
+  it('erro sem codigo que NAO e transporte (resposta malformada) -> FAILED', async () => {
+    const { s } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca']);
+      throw new ErroMcp('Resultado malformado de tools/call: content ausente');
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe('Falha ao processar o pedido no servidor MCP');
+  });
+});
+
+describe('recusa (decline): so CANCELED com reservado=false', () => {
+  async function recusarCom(resultado: ResultadoTool) {
+    const { s } = servico((c) => (c.metodo === 'chamarTool' ? pausa(['sala-fusca']) : resultado));
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    return s.enviarMensagem(pedido('escolha=recusar', { taskId: t.id }), {});
+  }
+
+  it('reservado=false -> CANCELED', async () => {
+    expect((await recusarCom(recusado)).status.state).toBe('TASK_STATE_CANCELED');
+  });
+
+  const inesperados: [string, ResultadoTool][] = [
+    ['reservado=true', reservado({}, 'sala-fusca')],
+    ['sem structuredContent', { tipo: 'completo', isError: false, texto: 'ok' }],
+    ['reservado ausente', { tipo: 'completo', isError: false, texto: '{}', estruturado: { motivo: 'x' } }],
+  ];
+  it.each(inesperados)('%s -> FAILED com mensagem generica', async (_nome, resultado) => {
+    const r = await recusarCom(resultado);
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe('Resposta inesperada do servidor MCP');
+  });
+
+  it('isError -> FAILED com o texto da tool', async () => {
+    const r = await recusarCom(erroTool('Sala ocupada no intervalo'));
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe('Sala ocupada no intervalo');
+  });
+});
+
+describe('history limitado em escolhas invalidas repetidas', () => {
+  it('muitas escolhas invalidas: status repete a lista, history para de crescer, Task ainda conclui', async () => {
+    const { s } = servico(padrao);
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    let r = t;
+    for (let i = 0; i < 50; i++) {
+      r = await s.enviarMensagem(pedido(`escolha=sala-${i}`, { taskId: t.id }), {});
+      expect(r.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+      expect(textoStatus(r)).toBe('alternativas: sala-fusca, sala-mirante');
+    }
+    // pedido + pausa + no maximo LIMITE trocas invalidas registradas
+    expect(r.history).toHaveLength(2 + 2 * LIMITE_REPETICOES_NO_HISTORICO);
+    const fim = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(fim.status.state).toBe('TASK_STATE_COMPLETED');
+    // a escolha valida e a confirmacao sempre entram no history
+    expect(fim.history.at(-2)?.parts[0]?.text).toBe('escolha=sala-fusca');
+    expect(fim.history.at(-1)).toEqual(fim.status.message);
   });
 });

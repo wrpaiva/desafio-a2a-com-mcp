@@ -39,12 +39,19 @@ export type ResultadoTool =
       readonly mensagem?: string;
     };
 
-/** Erro de protocolo JSON-RPC vindo do servidor MCP (ex.: -32602, -32021) ou de transporte. */
+/**
+ * Erro do lado MCP. Tres familias:
+ * - protocolo JSON-RPC (`codigo` numerico, ex.: -32602 requestState expirado/adulterado, -32021);
+ * - transporte (`transporte: true`, sem `codigo`): fetch falhou, conexao recusada/derrubada,
+ *   timeout, resposta HTTP que nao e JSON-RPC. O pedido pode nem ter chegado ao servidor;
+ * - resposta fora do formato esperado (nenhum dos dois).
+ */
 export class ErroMcp extends Error {
   override readonly name = 'ErroMcp';
   constructor(
     message: string,
     readonly codigo?: number,
+    readonly transporte = false,
   ) {
     super(message);
   }

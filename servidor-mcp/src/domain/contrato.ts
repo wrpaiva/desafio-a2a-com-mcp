@@ -63,6 +63,16 @@ export class ErroDominio extends Error {
   override readonly name = 'ErroDominio';
 }
 
+export interface OpcoesReserva {
+  /**
+   * Sala que define a regra de alternativas em caso de conflito (capacidade >= a dela,
+   * excluida ela mesma). Padrao: `pedido.sala`. Usada no retry MRTR: a sala escolhida
+   * pode ter sido ocupada nesse meio tempo, e as novas alternativas continuam relativas
+   * a sala pedida originalmente. Inexistente: ErroDominio(salaInexistente), so no conflito.
+   */
+  readonly salaBase?: string;
+}
+
 export interface ServicoSalas {
   listarSalas(): readonly Sala[];
   /** Valida sala e politica (lanca ErroDominio) e devolve a disponibilidade. */
@@ -71,7 +81,8 @@ export interface ServicoSalas {
    * Valida sala e politica (lanca ErroDominio). Livre: cria e devolve a reserva.
    * Ocupado com alternativas: devolve 'conflito' sem criar nada.
    * Ocupado sem alternativas: lanca ErroDominio(MENSAGENS.semAlternativa).
+   * Alternativas relativas a `opcoes.salaBase` quando informada (ver OpcoesReserva).
    */
-  reservar(pedido: PedidoReserva): ResultadoReserva;
+  reservar(pedido: PedidoReserva, opcoes?: OpcoesReserva): ResultadoReserva;
   politica(): Politica;
 }

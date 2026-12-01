@@ -82,4 +82,62 @@ describe('iniciarDescobertaMcp', () => {
     expect(ordem).toEqual(['descoberta', 'nucleo']);
     expect(servico.obterTarefa('t')).toBe(tarefa);
   });
+
+  function nucleoQueRegistra(ordem: string[]): ServicoAgente {
+    const tarefa = { id: 't' } as unknown as Tarefa;
+    return {
+      enviarMensagem: () => {
+        ordem.push('nucleo');
+        return Promise.resolve(tarefa);
+      },
+      obterTarefa: () => tarefa,
+    };
+  }
+  const msg = { message: { messageId: 'm', role: 'ROLE_USER' as const, parts: [] } };
+
+  it('SendMessage durante o backoff acorda a descoberta e espera UMA tentativa antes do nucleo', async () => {
+    const ordem: string[] = [];
+    const base = clienteFalso(1); // 1a tentativa (boot) falha; a 2a funciona
+    const cliente: ClienteMcp = {
+      ...base,
+      descobrirTools: (ctx) =>
+        base.descobrirTools(ctx).then((r) => {
+          ordem.push('descoberta');
+          return r;
+        }),
+    };
+    const d = iniciarDescobertaMcp({ clienteMcp: cliente, log: () => undefined, atrasoInicialMs: 60_000 });
+    await d.aguardarTentativa(); // boot falhou; laco dormindo 60 s
+    await new Promise((r) => setTimeout(r, 0));
+    const inicio = Date.now();
+    await servicoAposDescoberta(nucleoQueRegistra(ordem), d).enviarMensagem(msg, {});
+    expect(Date.now() - inicio).toBeLessThan(5000);
+    expect(ordem).toEqual(['descoberta', 'nucleo']);
+    expect(base.chamadas).toEqual([undefined, undefined]); // sem traceparent
+    await expect(d.concluida).resolves.toBe(true);
+  });
+
+  it('MCP ainda fora: uma tentativa so, e a Task segue para o nucleo (sem travar)', async () => {
+    const ordem: string[] = [];
+    const ac = new AbortController();
+    const cliente = clienteFalso(Number.POSITIVE_INFINITY);
+    const d = iniciarDescobertaMcp({ clienteMcp: cliente, log: () => undefined, atrasoInicialMs: 60_000, sinal: ac.signal });
+    await d.aguardarTentativa();
+    await new Promise((r) => setTimeout(r, 0));
+    await servicoAposDescoberta(nucleoQueRegistra(ordem), d).enviarMensagem(msg, {});
+    expect(ordem).toEqual(['nucleo']);
+    expect(cliente.chamadas).toHaveLength(2);
+    ac.abort();
+    await expect(d.concluida).resolves.toBe(false);
+  });
+
+  it('descoberta ja concluida: nenhuma tentativa extra', async () => {
+    const ordem: string[] = [];
+    const cliente = clienteFalso(0);
+    const d = iniciarDescobertaMcp({ clienteMcp: cliente, log: () => undefined });
+    await d.concluida;
+    await servicoAposDescoberta(nucleoQueRegistra(ordem), d).enviarMensagem(msg, {});
+    expect(cliente.chamadas).toHaveLength(1);
+    expect(ordem).toEqual(['nucleo']);
+  });
 });

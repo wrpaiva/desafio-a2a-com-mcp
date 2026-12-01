@@ -48,7 +48,10 @@ export function conflitos(reservas: readonly Reserva[], salaId: string, interval
   });
 }
 
-/** Salas diferentes da pedida, livres no intervalo, com capacidade >= a da pedida; capacidade asc, id asc; ate 3. */
+/**
+ * Salas diferentes da pedida, livres no intervalo, com capacidade >= a da pedida; capacidade asc, id asc; ate 3.
+ * No retry MRTR `pedida` e a sala original (salaBase); a escolhida, ocupada, sai pelo filtro de livres.
+ */
 export function alternativas(salas: readonly Sala[], reservas: readonly Reserva[], pedida: Sala, intervalo: Intervalo): string[] {
   return salas
     .filter((s) => s.id !== pedida.id && s.capacidade >= pedida.capacidade)

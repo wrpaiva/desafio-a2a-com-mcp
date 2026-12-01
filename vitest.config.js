@@ -42,6 +42,18 @@ export default defineConfig({
           hookTimeout: 30_000,
         },
       },
+      {
+        // E2e de SISTEMA: sobe servidor-mcp/dist e agente/dist como processos reais e fala
+        // A2A + MCP por HTTP cru (e2e/*.e2e.ts). Fora do `npm test`; roda em `npm run test:e2e`.
+        test: {
+          name: 'sistema-e2e',
+          root: './e2e',
+          include: ['**/*.e2e.ts'],
+          environment: 'node',
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
+        },
+      },
     ],
   },
 });

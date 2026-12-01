@@ -129,6 +129,26 @@ describe('store e ids', () => {
     expect(() => s.inserir(registro())).toThrow(/duplicada/);
   });
 
+  it('acima do limite, remove as Tasks TERMINAIS mais antigas; nunca as nao terminais', () => {
+    const s = criarStoreTarefas({ limite: 3 });
+    const mk = (id: string, estado: EstadoTarefa): RegistroTarefa => {
+      const r = novoRegistro({ id, contextId: 'ctx-1', traceparent: TRACE, mensagemUsuario: msgUsuario });
+      r.estado = estado;
+      return r;
+    };
+    s.inserir(mk('pausada', 'TASK_STATE_INPUT_REQUIRED'));
+    s.inserir(mk('velha', 'TASK_STATE_COMPLETED'));
+    s.inserir(mk('media', 'TASK_STATE_FAILED'));
+    s.inserir(mk('nova', 'TASK_STATE_WORKING'));
+    expect(s.existe('velha')).toBe(false);
+    expect(['pausada', 'media', 'nova'].every((id) => s.existe(id))).toBe(true);
+    s.inserir(mk('outra', 'TASK_STATE_INPUT_REQUIRED'));
+    expect(s.existe('media')).toBe(false);
+    // so sobraram nao terminais: o limite e excedido em vez de perder Task viva
+    s.inserir(mk('mais', 'TASK_STATE_WORKING'));
+    expect(['pausada', 'nova', 'outra', 'mais'].every((id) => s.existe(id))).toBe(true);
+  });
+
   it('ids no formato <prefixo>-<12 hex>', () => {
     expect(gerarIdAleatorio('task')).toMatch(/^task-[0-9a-f]{12}$/);
     expect(gerarIdAleatorio('ctx')).toMatch(/^ctx-[0-9a-f]{12}$/);

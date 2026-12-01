@@ -52,6 +52,29 @@ function metaDe(ctx: ContextoChamada | undefined): { _meta?: { traceparent: stri
   return ctx?.traceparent === undefined ? {} : { _meta: { traceparent: ctx.traceparent } };
 }
 
+/** Codigos (string) de SdkError que indicam falha de transporte, nao de protocolo. */
+const CODIGOS_SDK_TRANSPORTE: ReadonlySet<string> = new Set([
+  'REQUEST_TIMEOUT',
+  'CONNECTION_CLOSED',
+  'SEND_FAILED',
+  'NOT_CONNECTED',
+]);
+
+/**
+ * Falha de transporte, verificada no fio contra o SDK 2.4.0: `TypeError: fetch failed`
+ * (conexao recusada/derrubada), SdkError `REQUEST_TIMEOUT` & cia., SdkHttpError
+ * (`CLIENT_HTTP_*`: resposta HTTP sem corpo JSON-RPC, ex.: 502 de um proxy) e
+ * qualquer erro cuja `cause` seja uma dessas.
+ */
+function ehFalhaDeTransporte(erro: unknown, profundidade = 0): boolean {
+  if (erro instanceof TypeError) return true;
+  const codigo = (erro as { code?: unknown } | null)?.code;
+  if (typeof codigo === 'string' && (CODIGOS_SDK_TRANSPORTE.has(codigo) || codigo.startsWith('CLIENT_HTTP_'))) return true;
+  // Ex.: na conexao, SdkError ERA_NEGOTIATION_FAILED com `cause: TypeError('fetch failed')`.
+  const causa = erro instanceof Error ? erro.cause : undefined;
+  return causa !== undefined && profundidade < 3 && ehFalhaDeTransporte(causa, profundidade + 1);
+}
+
 /** Converte qualquer falha do SDK/transporte em ErroMcp, sem vazar o requestState. */
 function paraErroMcp(erro: unknown, contexto: string, ocultar?: string): ErroMcp {
   if (erro instanceof ErroMcp) return erro;
@@ -59,7 +82,7 @@ function paraErroMcp(erro: unknown, contexto: string, ocultar?: string): ErroMcp
   const mensagem = ocultar ? bruto.split(ocultar).join('[requestState]') : bruto;
   const codigo = (erro as { code?: unknown } | null)?.code;
   if (typeof codigo === 'number') return new ErroMcp(mensagem, codigo);
-  return new ErroMcp(`Falha MCP em ${contexto}: ${mensagem}`);
+  return new ErroMcp(`Falha MCP em ${contexto}: ${mensagem}`, undefined, ehFalhaDeTransporte(erro));
 }
 
 export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {

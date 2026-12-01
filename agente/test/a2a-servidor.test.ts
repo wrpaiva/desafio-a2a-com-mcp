@@ -268,6 +268,55 @@ describe('erros JSON-RPC', () => {
   });
 });
 
+describe('notificacoes JSON-RPC (sem membro id)', () => {
+  async function cru(corpo: unknown) {
+    const r = await fetch(`${base}/a2a`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(corpo),
+    });
+    return { status: r.status, bruto: await r.text() };
+  }
+
+  it('SendMessage sem id: processa e responde 204 sem corpo', async () => {
+    const r = await cru({ jsonrpc: '2.0', method: 'SendMessage', params: { message: msgValida } });
+    expect(r).toEqual({ status: 204, bruto: '' });
+    expect(servico.envios).toHaveLength(1);
+  });
+
+  it('GetTask sem id: 204 sem corpo', async () => {
+    const r = await cru({ jsonrpc: '2.0', method: 'GetTask', params: { id: 'task-1' } });
+    expect(r).toEqual({ status: 204, bruto: '' });
+  });
+
+  it.each([
+    ['metodo desconhecido', { jsonrpc: '2.0', method: 'CancelTask', params: {} }],
+    ['params invalidos', { jsonrpc: '2.0', method: 'SendMessage', params: {} }],
+  ])('notificacao com erro (%s): ainda sem resposta', async (_nome, corpo) => {
+    expect(await cru(corpo)).toEqual({ status: 204, bruto: '' });
+  });
+
+  it('erro do nucleo numa notificacao: 204 sem corpo', async () => {
+    servico.aoEnviar = () => {
+      throw new ErroA2A('x', CODIGOS_A2A.taskNotFound);
+    };
+    expect(await cru({ jsonrpc: '2.0', method: 'SendMessage', params: { message: msgValida } })).toEqual({ status: 204, bruto: '' });
+  });
+
+  it('request invalido sem id ainda recebe -32600 com id null', async () => {
+    const { body } = await rpc({ method: 'SendMessage', params: {} });
+    expect(codigo(body)).toBe(CODIGOS_A2A.invalidRequest);
+    expect(body['id']).toBeNull();
+  });
+
+  it('id null explicito NAO e notificacao: recebe resposta com id null', async () => {
+    const { status, body } = await rpc({ jsonrpc: '2.0', id: null, method: 'GetTask', params: { id: 'task-1' } });
+    expect(status).toBe(200);
+    expect(body['id']).toBeNull();
+    expect(body['result']).toBeDefined();
+  });
+});
+
 describe('roteamento HTTP', () => {
   it.each(['/', '/a2a/x', '/.well-known/outro.json', '/mcp'])('404 em %s', async (caminho) => {
     const r = await fetch(`${base}${caminho}`);

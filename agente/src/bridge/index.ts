@@ -2,6 +2,16 @@
  * Nucleo do agente: implementa `ServicoAgente` (task/contrato.ts) sobre o
  * store de Tasks e o cliente MCP. A camada A2A importa so `criarServicoAgente`.
  *
+ * ## Onde a ponte acontece
+ * - Ida (MCP -> A2A): `aplicarResultado` em `bridge/comum.ts`. O resultado
+ *   `resultType: "input_required"` de `reservar_sala` vira TASK_STATE_INPUT_REQUIRED
+ *   com `alternativas: <id>, <id>`, e o `pendente` (chave, args, requestState) fica
+ *   guardado no registro da Task, fora de qualquer resposta A2A.
+ * - Volta (A2A -> MCP): `continuarTarefa` em `bridge/continuacao.ts` le a escolha e
+ *   chama `retomarTool` em `mcp/cliente.ts`, que reenvia o mesmo `tools/call` (id
+ *   JSON-RPC novo) com `inputResponses` na mesma chave e o requestState ecoado.
+ * - Aqui ficam so o roteamento (Task nova x continuacao) e a abertura da Task.
+ *
  * Decisoes:
  * - contextId: numa Task nova, o `contextId` enviado pelo cliente (string nao
  *   vazia) e reaproveitado, como manda o A2A (agrupa Tasks de uma conversa);
@@ -18,8 +28,11 @@
  * - Continuacao: taskId desconhecido -> taskNotFound; Task terminal ->
  *   unsupportedOperation; Task em WORKING (continuacao concorrente) ->
  *   unsupportedOperation; INPUT_REQUIRED -> continuarTarefa.
- * - Toda falha MCP (ErroMcp ou excecao) termina a Task em FAILED com mensagem
- *   generica; nada de retry automatico. `enviarMensagem` so rejeita com ErroA2A.
+ * - Falha MCP (ErroMcp ou excecao) termina a Task em FAILED com mensagem
+ *   generica; nada de retry automatico. Excecao: MCP inalcancavel durante uma
+ *   continuacao devolve a Task a INPUT_REQUIRED com o mesmo pendente (ver
+ *   continuacao.ts). `enviarMensagem` so rejeita com ErroA2A.
+ * - Memoria: o store remove Tasks terminais antigas acima de 10.000 (task/store.ts).
  * - A resposta e sempre um DTO novo montado no retorno (snapshot).
  */
 import { lerTraceparent, logAgente, novoTraceparent } from '../observability/traceparent.js';

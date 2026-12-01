@@ -285,6 +285,24 @@ describe('resultado completo e erros', () => {
     expect((erro as ErroMcp).codigo).toBe(-32602);
     expect((erro as ErroMcp).message).not.toContain(ESTADO);
     expect((erro as ErroMcp).message).toContain('Invalid or expired requestState');
+    expect((erro as ErroMcp).transporte).toBe(false);
+  });
+
+  it('falha de rede no retry vira ErroMcp de transporte (sem codigo), sem ecoar o requestState', async () => {
+    falso.rotas['tools/call'] = () => 'derrubar';
+    await cliente.descobrirTools();
+    const erro = await cliente.retomarTool('reservar_sala', ARGS, 'k', { action: 'decline' }, ESTADO).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).codigo).toBeUndefined();
+    expect((erro as ErroMcp).transporte).toBe(true);
+    expect((erro as ErroMcp).message).not.toContain(ESTADO);
+  });
+
+  it('resposta malformada nao e erro de transporte', async () => {
+    falso.rotas['tools/call'] = () => ({ result: { isError: 'sim', content: [] } });
+    const erro = await cliente.chamarTool('reservar_sala', ARGS).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).transporte).toBe(false);
   });
 
   it('falha de rede no tools/call vira ErroMcp e nao e repetida', async () => {
@@ -300,6 +318,8 @@ describe('resultado completo e erros', () => {
 
   it('servidor fora do ar vira ErroMcp na conexao', async () => {
     await falso.parar();
-    await expect(cliente.descobrirTools()).rejects.toBeInstanceOf(ErroMcp);
+    const erro = await cliente.descobrirTools().catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).transporte).toBe(true);
   });
 });

@@ -81,7 +81,8 @@ export type Modo = 'reserva' | 'recusa';
  * deve estar em WORKING:
  * - isError -> FAILED com o texto exato da tool (status.message + history);
  * - input_required -> INPUT_REQUIRED com `alternativas: a, b`, guardando `pendente`;
- * - sucesso -> COMPLETED com artifact `reserva` (modo reserva) ou CANCELED (modo recusa).
+ * - sucesso -> COMPLETED com artifact `reserva` (modo reserva) ou CANCELED (modo recusa,
+ *   so se `structuredContent.reservado === false`; qualquer outra coisa -> FAILED generico).
  */
 export function aplicarResultado(
   reg: RegistroTarefa,
@@ -104,6 +105,8 @@ export function aplicarResultado(
       alternativas: [...resultado.alternativas],
     };
     reg.pendente = pendente;
+    reg.repeticoesPausa = 0;
+    // A PONTE (ida): MCP `resultType: input_required` -> A2A TASK_STATE_INPUT_REQUIRED.
     mudarEstado(reg, 'TASK_STATE_INPUT_REQUIRED', MENSAGENS.alternativas(pendente.alternativas), deps);
     return;
   }
@@ -114,6 +117,12 @@ export function aplicarResultado(
   }
 
   if (modo === 'recusa') {
+    // CANCELED so com a resposta de recusa do contrato (complete, sem isError, reservado=false).
+    if (resultado.estruturado?.reservado !== false) {
+      deps.log('mcp.inesperado', { task: reg.id, tipo: 'recusa' });
+      mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.respostaInesperada, deps);
+      return;
+    }
     mudarEstado(reg, 'TASK_STATE_CANCELED', MENSAGENS.recusada, deps);
     return;
   }

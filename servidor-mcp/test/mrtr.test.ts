@@ -251,13 +251,53 @@ describe('retry', () => {
     expect(r.corpo.result?.structuredContent).toMatchObject({ sala: 'sala-mirante', inicio: h('14:00'), responsavel: 'Validador' });
   });
 
-  it('sala escolhida ocupada e sem alternativas: isError do dominio', async () => {
+  it('sala escolhida ocupada: alternativas novas relativas a sala pedida originalmente, nao a escolhida', async () => {
+    const servico = criarServicoSalas();
+    const { url } = await subir(servico);
+    const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
+    expect(p.enum).toEqual(['sala-fusca', 'sala-mirante']);
+    servico.reservar(pedido('sala-mirante', '14:00', '15:00', 'Outro'));
+    // base continua sendo garagem (12): fusca (12) e valida, mesmo menor que mirante (20)
+    const de_novo = pausa(await retomar(url, GARAGEM_14, p.chave, aceitar('sala-mirante'), p.estado));
+    expect(de_novo.chave).toBe(p.chave);
+    expect(de_novo.enum).toEqual(['sala-fusca']);
+    const r = await retomar(url, pedido('x', '08:00', '09:00', 'Biff'), de_novo.chave, aceitar('sala-fusca'), de_novo.estado);
+    const result = r.corpo.result ?? {};
+    expect(result['resultType']).toBe('complete');
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      reservado: true,
+      sala: 'sala-fusca',
+      inicio: h('14:00'),
+      fim: h('15:00'),
+      responsavel: 'Validador',
+    });
+    expect(servico.consultarDisponibilidade(pedido('sala-fusca', '14:00', '15:00')).livre).toBe(false);
+  });
+
+  it('estado reemitido sela o pedido original: um segundo conflito mantem a mesma base', async () => {
     const servico = criarServicoSalas();
     const { url } = await subir(servico);
     const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
     servico.reservar(pedido('sala-mirante', '14:00', '15:00', 'Outro'));
-    const r = await retomar(url, GARAGEM_14, p.chave, aceitar('sala-mirante'), p.estado);
+    const de_novo = pausa(await retomar(url, GARAGEM_14, p.chave, aceitar('sala-mirante'), p.estado));
+    expect(de_novo.enum).toEqual(['sala-fusca']);
+    servico.reservar(pedido('sala-fusca', '14:00', '15:00', 'Outro'));
+    const r = await retomar(url, GARAGEM_14, de_novo.chave, aceitar('sala-fusca'), de_novo.estado);
     expect(r.corpo.result?.isError).toBe(true);
+    expect(texto(r)).toContain(MENSAGENS.semAlternativa);
+  });
+
+  it('sala escolhida ocupada e nada mais livre com capacidade >= a pedida: isError do dominio', async () => {
+    const servico = criarServicoSalas();
+    const { url } = await subir(servico);
+    const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
+    servico.reservar(pedido('sala-mirante', '14:00', '15:00', 'Outro'));
+    servico.reservar(pedido('sala-fusca', '14:00', '15:00', 'Outro'));
+    const r = await retomar(url, GARAGEM_14, p.chave, aceitar('sala-mirante'), p.estado);
+    expect(r.corpo.result?.['resultType']).toBe('complete');
+    expect(r.corpo.result?.isError).toBe(true);
+    expect(r.corpo.result?.['inputRequests']).toBeUndefined();
     expect(texto(r)).toContain(MENSAGENS.semAlternativa);
   });
 

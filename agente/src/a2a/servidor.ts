@@ -6,7 +6,8 @@
  *
  * - `GET /.well-known/agent-card.json` -> 200 com o Agent Card.
  * - `POST /a2a` -> JSON-RPC: `SendMessage` e `GetTask`, sincronos, resposta em
- *   `result.task` (wires 08-10). Erros JSON-RPC saem com HTTP 200.
+ *   `result.task` (wires 08-10). Erros JSON-RPC saem com HTTP 200. Notificacao (sem
+ *   membro `id`) e processada e recebe 204 sem corpo.
  * - Qualquer outro caminho -> 404.
  *
  * Esta camada so valida a forma dos params e traduz erros. Regras de Task ficam no
@@ -145,7 +146,14 @@ export function criarServidorA2A(opcoes: OpcoesServidorA2A): Server {
   const log: FuncaoLog = opcoes.log ?? ((evento, campos) => logAgente(evento, campos));
   const limite = opcoes.limiteCorpoBytes ?? LIMITE_CORPO_PADRAO;
 
-  async function despachar(bruto: string, traceparent: string | undefined): Promise<RespostaJsonRpc> {
+  /**
+   * Devolve a resposta JSON-RPC, ou `undefined` para uma notificacao (request valido SEM o
+   * membro `id`): o JSON-RPC 2.0 proibe responder notificacao, mesmo com erro. Ela e
+   * processada normalmente e a camada HTTP responde 204 sem corpo. Request invalido ou JSON
+   * quebrado continua recebendo -32600/-32700 com id null (o id nao pode ser determinado).
+   * O validador sempre manda `id`, entao isso nao muda nada para ele.
+   */
+  async function despachar(bruto: string, traceparent: string | undefined): Promise<RespostaJsonRpc | undefined> {
     let req: unknown;
     try {
       req = JSON.parse(bruto);
@@ -159,6 +167,7 @@ export function criarServidorA2A(opcoes: OpcoesServidorA2A): Server {
     const metodo = ehObjeto(req) && typeof req['method'] === 'string' ? req['method'] : undefined;
     let taskId: string | undefined;
     let estado: string | undefined;
+    let notificacao = false;
 
     try {
       if (
@@ -169,6 +178,7 @@ export function criarServidorA2A(opcoes: OpcoesServidorA2A): Server {
       ) {
         throw new ErroA2A(MENSAGENS_PADRAO.invalidRequest, CODIGOS_A2A.invalidRequest);
       }
+      notificacao = !('id' in req);
       let tarefa: Tarefa;
       switch (metodo) {
         case 'SendMessage': {
@@ -187,17 +197,17 @@ export function criarServidorA2A(opcoes: OpcoesServidorA2A): Server {
       }
       taskId = tarefa.id;
       estado = tarefa.status.state;
-      log('a2a.request', { method: metodo, id: id ?? undefined, taskId, estado, traceparent });
-      return { jsonrpc: '2.0', id, result: { task: tarefa } };
+      log('a2a.request', { method: metodo, id: id ?? undefined, taskId, estado, traceparent, notificacao: notificacao ? 'sim' : undefined });
+      return notificacao ? undefined : { jsonrpc: '2.0', id, result: { task: tarefa } };
     } catch (erro) {
       if (erro instanceof ErroA2A) {
         log('a2a.request', { method: metodo, id: id ?? undefined, taskId, erro: erro.codigo, traceparent });
-        return erroJsonRpc(id, erro.codigo, erro.message, erro.data);
+        return notificacao ? undefined : erroJsonRpc(id, erro.codigo, erro.message, erro.data);
       }
       // Detalhe so no log local (nome da classe); a resposta e generica.
       const nome = erro instanceof Error ? erro.name : typeof erro;
       log('a2a.request', { method: metodo, id: id ?? undefined, taskId, erro: CODIGOS_A2A.internalError, causa: nome, traceparent });
-      return erroJsonRpc(id, CODIGOS_A2A.internalError, MENSAGENS_PADRAO.internalError);
+      return notificacao ? undefined : erroJsonRpc(id, CODIGOS_A2A.internalError, MENSAGENS_PADRAO.internalError);
     }
   }
 
@@ -235,7 +245,12 @@ export function criarServidorA2A(opcoes: OpcoesServidorA2A): Server {
         }
         throw erro;
       }
-      enviarJson(res, 200, await despachar(bruto, headerTraceparent(req)));
+      const resposta = await despachar(bruto, headerTraceparent(req));
+      if (resposta === undefined) {
+        res.writeHead(204).end(); // notificacao: sem corpo
+      } else {
+        enviarJson(res, 200, resposta);
+      }
       return;
     }
 

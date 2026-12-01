@@ -40,7 +40,17 @@ export interface RegistroTarefa {
   /** Versao de `politica://uso` lida ao abrir a Task (vai no artifact). */
   politica?: string;
   pendente?: Pendente;
+  /**
+   * Quantas vezes a MESMA pausa ja foi reanunciada sem progresso (escolha invalida ou
+   * MCP fora do ar). Acima de LIMITE_REPETICOES_NO_HISTORICO, a troca nao entra mais
+   * no history (so o status.message e atualizado): o history nao cresce sem limite.
+   * Zera quando um novo `pendente` e guardado.
+   */
+  repeticoesPausa?: number;
 }
+
+/** Trocas repetidas (mensagem do usuario + pausa reanunciada) registradas por pausa. */
+export const LIMITE_REPETICOES_NO_HISTORICO = 5;
 
 export class ErroTransicao extends Error {
   override readonly name = 'ErroTransicao';
@@ -93,17 +103,22 @@ export function novoRegistro(dados: {
 
 /**
  * Muda o estado (lanca ErroTransicao se nao permitido; terminal e imutavel).
- * Com `mensagem` do agente: vira `status.message` e entra no history.
- * Sem mensagem: `status.message` e limpo.
+ * Com `mensagem` do agente: vira `status.message` e entra no history (a menos que
+ * `noHistorico` seja false). Sem mensagem: `status.message` e limpo.
  */
-export function transitar(reg: RegistroTarefa, para: EstadoTarefa, mensagem?: Mensagem): void {
+export function transitar(
+  reg: RegistroTarefa,
+  para: EstadoTarefa,
+  mensagem?: Mensagem,
+  opcoes: { noHistorico?: boolean } = {},
+): void {
   if (!transicaoValida(reg.estado, para)) throw new ErroTransicao(reg.estado, para);
   reg.estado = para;
   if (mensagem === undefined) {
     delete reg.mensagemStatus;
   } else {
     reg.mensagemStatus = mensagem;
-    reg.historico.push(mensagem);
+    if (opcoes.noHistorico !== false) reg.historico.push(mensagem);
   }
 }
 
