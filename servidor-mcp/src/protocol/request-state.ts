@@ -1,21 +1,57 @@
 /**
- * Codec oficial do SDK para o requestState do MRTR (HMAC-SHA256 + TTL).
+ * Codec oficial do SDK para o requestState do MRTR (HMAC-SHA256 + TTL + bind ao metodo).
  * Criado no boot a partir de REQUEST_STATE_SECRET; a chave nunca e logada.
- * O payload selado (tool, argumentos originais, alternativas) e definido na fase 03.
+ *
+ * O SDK sela `{p, exp, b}` com o relogio real (Date.now). Por cima disso, o payload
+ * carrega a propria expiracao calculada com um relogio injetavel (`agora`), conferida
+ * depois do HMAC. Em producao os dois relogios sao o mesmo; nos testes o relogio
+ * injetado permite provar a expiracao sem esperar 15 minutos.
  */
-import { createRequestStateCodec, type RequestStateCodec } from '@modelcontextprotocol/server';
+import { createRequestStateCodec, type RequestStateCodec, type ServerContext } from '@modelcontextprotocol/server';
 
 /** 15 minutos: cobre uma execucao inteira do validador (estado da 13 reusado na 17 e na 19). */
 export const TTL_REQUEST_STATE_SEGUNDOS = 15 * 60;
+/** Faixa exigida pelo desafio: de 5 a 30 minutos. */
+export const TTL_MINIMO_SEGUNDOS = 5 * 60;
+export const TTL_MAXIMO_SEGUNDOS = 30 * 60;
 
-export function criarCodecRequestState<T = unknown>(
-  chave: Uint8Array,
-  ttlSeconds: number = TTL_REQUEST_STATE_SEGUNDOS,
-): RequestStateCodec<T> {
-  return createRequestStateCodec<T>({
+export interface OpcoesCodec {
+  /** TTL em segundos, entre 300 e 1800. Padrao: 900. */
+  readonly ttlSegundos?: number;
+  /** Relogio em milissegundos (padrao: Date.now). So os testes trocam. */
+  readonly agora?: () => number;
+}
+
+interface Envelope<T> {
+  readonly dados: T;
+  /** Expiracao (unix, segundos) pelo relogio injetado. Coberta pelo HMAC. */
+  readonly expira: number;
+}
+
+export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: OpcoesCodec = {}): RequestStateCodec<T> {
+  const ttl = opcoes.ttlSegundos ?? TTL_REQUEST_STATE_SEGUNDOS;
+  if (!Number.isInteger(ttl) || ttl < TTL_MINIMO_SEGUNDOS || ttl > TTL_MAXIMO_SEGUNDOS) {
+    throw new RangeError(`TTL do requestState fora da faixa ${TTL_MINIMO_SEGUNDOS}-${TTL_MAXIMO_SEGUNDOS}s: ${ttl}`);
+  }
+  const agora = opcoes.agora ?? Date.now;
+  const segundos = (): number => Math.floor(agora() / 1000);
+
+  const base = createRequestStateCodec<Envelope<T>>({
     key: chave,
-    ttlSeconds,
+    ttlSeconds: ttl,
     // Estado mintado em tools/call so vale em tools/call.
     bind: (ctx) => ctx.mcpReq.method,
   });
+
+  return {
+    mint(payload: T, ctx?: ServerContext): Promise<string> {
+      return base.mint({ dados: payload, expira: segundos() + ttl }, ctx);
+    },
+    async verify(state: string, ctx: ServerContext): Promise<T> {
+      // Falhas sao opacas ('malformed' | 'mac' | 'expired' | 'bind'); o SDK as traduz em -32602.
+      const envelope = await base.verify(state, ctx);
+      if (typeof envelope.expira !== 'number' || envelope.expira < segundos()) throw new Error('expired');
+      return envelope.dados;
+    },
+  };
 }

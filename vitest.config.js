@@ -12,6 +12,18 @@ export default defineConfig({
         },
       },
       {
+        // Suite e2e caixa-preta: sobe servidor-mcp/dist/main.js. Fora do `npm test`;
+        // rode com `npm run test:e2e` (faz o build antes).
+        test: {
+          name: 'servidor-mcp-e2e',
+          root: './servidor-mcp',
+          include: ['test/e2e/**/*.e2e.ts'],
+          environment: 'node',
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
+        },
+      },
+      {
         test: {
           name: 'agente',
           root: './agente',

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-This is the "A Ponte" challenge (MBA Full Cycle, MCP + A2A course), delivered on the fork `wrpaiva/desafio-a2a-com-mcp` (`origin`; `upstream` is devfullcycle). Phases 00 (POCs) and 01 (scaffolding) are done. `servidor-mcp/` and `agente/` only have config plus placeholder `main.ts` servers that answer 501. Planning docs live in `docs/`, which is gitignored and local only: `SDR-001.md` (RF-001..RF-026), `IMPLEMENTATION-PLAN.md` (phases and gates), `TEST-PLAN.md` (CT-xxx), `MATRIZ-VERIFICACOES.md` (each of the 36 validator checks, its exact pass condition and its pitfalls; read it before implementing an endpoint), and `POC-MCP.md` / `POC-A2A.md` (phase 00 evidence). `poc/` holds the throwaway POC code, which can serve as a reference for the SDK APIs.
+This is the "A Ponte" challenge (MBA Full Cycle, MCP + A2A course), delivered on the fork `wrpaiva/desafio-a2a-com-mcp` (`origin`; `upstream` is devfullcycle). Phases 00–03 are done: servidor-mcp is complete, and validator checks 01–20 pass. The MRTR seam is in `servidor-mcp/src/tools/conflito-reserva.ts`, called from `reservar-sala.ts`. `agente/` still has only config and a placeholder `main.ts` that answers 501. Planning docs live in `docs/`, which is gitignored and local only: `SDR-001.md` (RF-001..RF-026), `IMPLEMENTATION-PLAN.md` (phases and gates), `TEST-PLAN.md` (CT-xxx), `MATRIZ-VERIFICACOES.md` (each of the 36 validator checks, its exact pass condition and its pitfalls; read it before implementing an endpoint), and `POC-MCP.md` / `POC-A2A.md` (phase 00 evidence). `poc/` holds the throwaway POC code, which can serve as a reference for the SDK APIs.
 
 Stack decisions from phase 00:
 - **servidor-mcp:** official SDK `@modelcontextprotocol/server` 2.4.0 + `@modelcontextprotocol/node` 2.1.2.
@@ -33,7 +33,8 @@ npm ci
 npm run build        # tsc -p tsconfig.build.json in each workspace (src only)
 npm run typecheck    # tsc -p tsconfig.json (src + test, noEmit)
 npm run lint         # eslint . (type-aware; ignores poc/, docs/, protected dirs)
-npm test             # vitest run (one project per workspace)
+npm test             # unit tests only (excludes the e2e project; ~2s)
+npm run test:e2e     # build + black-box e2e: spawns servidor-mcp/dist on an ephemeral port (servidor-mcp/test/e2e/*.e2e.ts)
 npx vitest run servidor-mcp/test/config.test.ts -t "segredo ausente"   # single file / single test
 npx vitest run --project agente                                        # single workspace
 npm run start:mcp    # node servidor-mcp/dist/main.js, loads .env if present (needs REQUEST_STATE_SECRET)

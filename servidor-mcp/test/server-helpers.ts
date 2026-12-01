@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { Politica, Reserva, Sala, ServicoSalas } from '../src/domain/contrato.js';
 import { criarServidorHttp } from '../src/protocol/http.js';
-import { criarCodecRequestState } from '../src/protocol/request-state.js';
+import { criarCodecRequestState, type OpcoesCodec } from '../src/protocol/request-state.js';
 import { criarHandlerMcp } from '../src/server.js';
 
 export const SALAS: readonly Sala[] = [
@@ -45,9 +45,15 @@ export interface ServidorDeTeste {
   fechar(): Promise<void>;
 }
 
-export async function subirServidor(servico: ServicoSalas): Promise<ServidorDeTeste> {
+export interface OpcoesServidorDeTeste {
+  /** Segredo do requestState (padrao: aleatorio). Reusar o mesmo simula restart. */
+  readonly chave?: Uint8Array;
+  readonly codec?: OpcoesCodec;
+}
+
+export async function subirServidor(servico: ServicoSalas, opcoes: OpcoesServidorDeTeste = {}): Promise<ServidorDeTeste> {
   const logs: string[] = [];
-  const codec = criarCodecRequestState(new Uint8Array(randomBytes(32)));
+  const codec = criarCodecRequestState(opcoes.chave ?? new Uint8Array(randomBytes(32)), opcoes.codec);
   const handler = criarHandlerMcp({ servico, codec, onerror: (e) => logs.push(`[onerror] ${e.message}`) });
   const http: Server = criarServidorHttp({ handler, escrever: (l) => logs.push(l) });
   await new Promise<void>((ok) => http.listen(0, '127.0.0.1', ok));
@@ -81,11 +87,11 @@ export async function chamarMcp(
   url: string,
   metodo: string,
   params: Record<string, unknown>,
-  opcoes: { nome?: string; traceparent?: string; id?: string | number } = {},
+  opcoes: { nome?: string; traceparent?: string; id?: string | number; capabilities?: Record<string, unknown> } = {},
 ): Promise<RespostaMcp> {
   const meta: Record<string, unknown> = {
     'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-    'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
+    'io.modelcontextprotocol/clientCapabilities': opcoes.capabilities ?? { elicitation: { form: {} } },
   };
   if (opcoes.traceparent) meta['traceparent'] = opcoes.traceparent;
   const headers: Record<string, string> = {

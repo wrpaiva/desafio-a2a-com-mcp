@@ -4,7 +4,7 @@
  * da fabrica, como singleton do processo.
  *
  * Validacao de _meta, headers espelhados, capabilities, tool/resource desconhecido
- * e requestState adulterado ficam a cargo do SDK (evidencia em docs/POC-MCP.md).
+ * e requestState adulterado/expirado ficam a cargo do SDK (evidencia em docs/POC-MCP.md).
  */
 import {
   createMcpHandler,
@@ -20,8 +20,8 @@ export const INFO_SERVIDOR = { name: 'central-de-salas', version: '1.0.0' } as c
 
 export interface DependenciasServidor {
   readonly servico: ServicoSalas;
-  /** Codec do requestState (fase 03). Quando presente, o SDK verifica o estado antes do handler. */
-  readonly codec?: RequestStateCodec<unknown>;
+  /** Codec do requestState (MRTR). O SDK verifica o estado antes do handler; falha => -32602. */
+  readonly codec: RequestStateCodec<unknown>;
   /** Destino de erros internos do SDK (motivo real de rejeicoes). Padrao: stderr. */
   readonly onerror?: (erro: Error) => void;
 }
@@ -36,10 +36,10 @@ export function criarServidorMcp(deps: DependenciasServidor): McpServer {
     capabilities: { tools: {}, resources: {} },
     // Sem canal de volta: nada de elicitation push / shim legado.
     inputRequired: { legacyShim: false },
-    ...(deps.codec ? { requestState: { verify: deps.codec.verify.bind(deps.codec) } } : {}),
+    requestState: { verify: deps.codec.verify.bind(deps.codec) },
   });
   server.server.onerror = deps.onerror ?? erroNoStderr('[server.onerror]');
-  registrarTools(server, deps.servico);
+  registrarTools(server, deps.servico, deps.codec);
   registrarPolitica(server, deps.servico);
   return server;
 }

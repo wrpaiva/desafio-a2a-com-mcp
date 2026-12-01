@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ErroDominio, MENSAGENS, type ServicoSalas } from '../src/domain/contrato.js';
-import { MENSAGEM_CONFLITO_PENDENTE } from '../src/tools/conflito-reserva.js';
 import {
   chamarMcp,
   chamarTool,
@@ -144,14 +143,13 @@ describe('reservar_sala', () => {
     },
   );
 
-  it('conflito (fase 02): isError pendente fase 03, citando as alternativas', async () => {
+  it('conflito vira input_required (detalhes em mrtr.test.ts)', async () => {
     const url = await com(
       servicoFalso({ reservar: () => ({ tipo: 'conflito', alternativas: ['sala-fusca', 'sala-mirante'] }) }),
     );
     const r = await chamarTool(url, 'reservar_sala', PEDIDO);
-    expect(r.corpo.result?.isError).toBe(true);
-    expect(texto(r)).toContain(MENSAGEM_CONFLITO_PENDENTE);
-    expect(texto(r)).toContain('sala-fusca, sala-mirante');
+    expect(r.corpo.result?.['resultType']).toBe('input_required');
+    expect(r.corpo.result?.isError).toBeUndefined();
   });
 
   it('erro inesperado do dominio nao derruba o servidor: isError generico', async () => {

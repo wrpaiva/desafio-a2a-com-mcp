@@ -1,7 +1,16 @@
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, InputRequiredResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { ErroDominio, type ResultadoReserva, type ServicoSalas } from '../domain/contrato.js';
-import { responderConflito } from './conflito-reserva.js';
+import { ErroDominio, type PedidoReserva, type ResultadoReserva, type ServicoSalas } from '../domain/contrato.js';
+import {
+  lerEscolha,
+  lerEstadoSelado,
+  naoReservado,
+  pedirDeNovo,
+  pedirEscolha,
+  TOOL_RESERVAR,
+  type CodecEstado,
+  type EstadoEscolhaSala,
+} from './conflito-reserva.js';
 import { resultadoErro, resultadoJson } from './resultado.js';
 
 export const PedidoReservaIn = z.object({
@@ -15,7 +24,7 @@ const textoOuNulo = z.string().nullable();
 
 /**
  * Forma do exemplos/wire/01: campos anulaveis para servir tambem ao resultado
- * de recusa da fase 03 (`reservado: false` + `motivo`).
+ * de recusa (`reservado: false` + `motivo`, exemplos/wire/11).
  */
 export const ReservaOut = z.object({
   reserva: textoOuNulo,
@@ -28,30 +37,61 @@ export const ReservaOut = z.object({
   motivo: textoOuNulo,
 });
 
-export function registrarReservarSala(server: McpServer, servico: ServicoSalas): void {
+type Resposta = CallToolResult | InputRequiredResult;
+
+export function registrarReservarSala(server: McpServer, servico: ServicoSalas, codec: CodecEstado): void {
   server.registerTool(
-    'reservar_sala',
+    TOOL_RESERVAR,
     {
       description: 'Reserva uma sala. Se o intervalo estiver ocupado, pergunta qual alternativa usar.',
       inputSchema: PedidoReservaIn,
       outputSchema: ReservaOut,
     },
-    (pedido, ctx) => {
-      // TODO fase 03: se ctx.mcpReq.requestState() trouxer payload, e um retry MRTR:
-      // usar os argumentos selados (ignorar `pedido`) e ctx.mcpReq.inputResponses.
-      let resultado: ResultadoReserva;
-      try {
-        resultado = servico.reservar(pedido);
-      } catch (erro) {
-        if (erro instanceof ErroDominio) return resultadoErro(erro.message);
-        throw erro;
+    async (pedido, ctx): Promise<Resposta> => {
+      const estado = lerEstadoSelado(ctx);
+      if (estado === undefined) {
+        return tentarReservar(servico, pedido, (alternativas) => pedirEscolha(codec, ctx, pedido, alternativas));
       }
-      if (resultado.tipo === 'conflito') {
-        return responderConflito({ pedido, alternativas: resultado.alternativas, ctx });
-      }
-      return reservaCriada(resultado.reserva, servico.politica().versao);
+      return retomar(servico, codec, ctx, estado);
     },
   );
+}
+
+/** Retry MRTR: so o estado selado e a resposta do cliente contam; `pedido` reenviado e ignorado. */
+async function retomar(
+  servico: ServicoSalas,
+  codec: CodecEstado,
+  ctx: ServerContext,
+  estado: EstadoEscolhaSala,
+): Promise<Resposta> {
+  const escolha = lerEscolha(ctx, estado);
+  switch (escolha.tipo) {
+    case 'recusada':
+      return naoReservado(escolha.motivo);
+    case 'invalida':
+      return pedirDeNovo(codec, ctx, estado);
+    case 'aceita':
+      // A sala escolhida pode ter sido ocupada nesse meio tempo: o dominio decide de novo.
+      return tentarReservar(servico, { ...estado.pedido, sala: escolha.sala }, (alternativas) =>
+        pedirDeNovo(codec, ctx, { ...estado, alternativas: [...alternativas] }),
+      );
+  }
+}
+
+async function tentarReservar(
+  servico: ServicoSalas,
+  pedido: PedidoReserva,
+  emConflito: (alternativas: readonly string[]) => Promise<InputRequiredResult>,
+): Promise<Resposta> {
+  let resultado: ResultadoReserva;
+  try {
+    resultado = servico.reservar(pedido);
+  } catch (erro) {
+    if (erro instanceof ErroDominio) return resultadoErro(erro.message);
+    throw erro;
+  }
+  if (resultado.tipo === 'conflito') return emConflito(resultado.alternativas);
+  return reservaCriada(resultado.reserva, servico.politica().versao);
 }
 
 function reservaCriada(
