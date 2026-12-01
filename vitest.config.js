@@ -31,6 +31,17 @@ export default defineConfig({
           environment: 'node',
         },
       },
+      {
+        // Integracao do cliente MCP do agente contra servidor-mcp/dist/main.js. Fora do `npm test`.
+        test: {
+          name: 'agente-e2e',
+          root: './agente',
+          include: ['test/**/*.e2e.ts'],
+          environment: 'node',
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
+        },
+      },
     ],
   },
 });

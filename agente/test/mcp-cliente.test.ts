@@ -1,0 +1,305 @@
+/**
+ * Cliente MCP do agente contra um endpoint MCP falso (node:http em porta efemera):
+ * confere o que sai no fio (corpo, headers, _meta) e o mapeamento para o contrato.
+ */
+/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-explicit-any -- corpo JSON-RPC cru, inspecionado dinamicamente */
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { criarClienteMcp } from '../src/mcp/cliente.js';
+import { ErroMcp, type ClienteMcp } from '../src/mcp/contrato.js';
+
+type Json = Record<string, any>;
+
+interface Recebido {
+  headers: IncomingHttpHeaders;
+  body: Json;
+}
+
+/** Resposta do falso: `result`, `error` JSON-RPC, ou derrubar a conexao. */
+type Resposta = { result: Json } | { error: { code: number; message: string } } | 'derrubar';
+type Roteador = (body: Json) => Resposta;
+
+const PROTOCOLO = '2026-07-28';
+const TP1 = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+const TP2 = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
+const ARGS = { sala: 'sala-garagem', inicio: '2026-11-03T14:00:00-03:00', fim: '2026-11-03T15:00:00-03:00', responsavel: 'Marty' };
+// Opaco e cheio de caracteres que um "re-encode" estragaria.
+const ESTADO = 'v1.eyJ+/=_-é "aspas" \\barra\\ 🚀.assinatura==';
+
+const TOOLS = {
+  tools: [
+    { name: 'listar_salas', inputSchema: { type: 'object' } },
+    { name: 'reservar_sala', inputSchema: { type: 'object' } },
+  ],
+};
+
+function inputRequired(sala: Json, extra: Json = {}): Resposta {
+  return {
+    result: {
+      resultType: 'input_required',
+      inputRequests: {
+        escolha_de_sala: {
+          method: 'elicitation/create',
+          params: {
+            mode: 'form',
+            message: 'Escolha uma alternativa.',
+            requestedSchema: { type: 'object', properties: { sala: { type: 'string', ...sala } }, required: ['sala'] },
+            ...extra,
+          },
+        },
+      },
+      requestState: ESTADO,
+    },
+  };
+}
+
+class McpFalso {
+  readonly recebidos: Recebido[] = [];
+  rotas: Record<string, Roteador> = {};
+  private readonly servidor: Server;
+
+  constructor() {
+    this.servidor = createServer((req, res) => {
+      let bruto = '';
+      req.setEncoding('utf8');
+      req.on('data', (d: string) => (bruto += d));
+      req.on('end', () => {
+        const body = JSON.parse(bruto) as Json;
+        this.recebidos.push({ headers: req.headers, body });
+        const metodo = body['method'] as string;
+        let resposta: Resposta;
+        if (metodo === 'server/discover') {
+          resposta = { result: { supportedVersions: [PROTOCOLO], capabilities: { tools: {}, resources: {} }, resultType: 'complete' } };
+        } else {
+          const rota = this.rotas[metodo];
+          resposta = rota ? rota(body) : { error: { code: -32601, message: `Method not found: ${metodo}` } };
+        }
+        if (resposta === 'derrubar') {
+          req.socket.destroy();
+          return;
+        }
+        // Servidores da revisao 2026-07-28 sempre mandam resultType; o SDK cliente exige.
+        // tools/list e resources/read sao cacheaveis: ttlMs/cacheScope sao obrigatorios.
+        const cache = metodo === 'tools/list' || metodo === 'resources/read' ? { ttlMs: 0, cacheScope: 'private' } : {};
+        const envelope = 'result' in resposta ? { result: { resultType: 'complete', ...cache, ...resposta.result } } : resposta;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body['id'], ...envelope }));
+      });
+    });
+  }
+
+  async iniciar(): Promise<URL> {
+    await new Promise<void>((r) => this.servidor.listen(0, '127.0.0.1', r));
+    const { port } = this.servidor.address() as AddressInfo;
+    return new URL(`http://127.0.0.1:${port}/mcp`);
+  }
+
+  parar(): Promise<void> {
+    this.servidor.closeAllConnections();
+    return new Promise((r) => this.servidor.close(() => r()));
+  }
+
+  /** Requests de negocio (sem o probe server/discover do connect). */
+  get chamadas(): Recebido[] {
+    return this.recebidos.filter((r) => r.body['method'] !== 'server/discover');
+  }
+
+  metodos(): string[] {
+    return this.chamadas.map((r) => r.body['method'] as string);
+  }
+}
+
+let falso: McpFalso;
+let cliente: ClienteMcp;
+
+beforeEach(async () => {
+  falso = new McpFalso();
+  falso.rotas['tools/list'] = () => ({ result: TOOLS });
+  cliente = criarClienteMcp({ url: await falso.iniciar(), timeoutMs: 5000 });
+});
+
+afterEach(async () => {
+  await falso.parar();
+});
+
+function esperarEnvelope(r: Recebido, metodo: string, nome?: string): void {
+  expect(r.body['_meta']).toBeUndefined();
+  expect(r.body['params']['_meta']['io.modelcontextprotocol/protocolVersion']).toBe(PROTOCOLO);
+  expect(r.body['params']['_meta']['io.modelcontextprotocol/clientCapabilities']).toEqual({ elicitation: { form: {} } });
+  expect(r.headers['mcp-protocol-version']).toBe(PROTOCOLO);
+  expect(r.headers['mcp-method']).toBe(metodo);
+  expect(r.headers['mcp-name']).toBe(nome);
+  expect(r.body['method']).toBe(metodo);
+}
+
+describe('envelope _meta e headers por request', () => {
+  it('cada request leva protocolVersion, clientCapabilities e os headers espelhados', async () => {
+    falso.rotas['resources/read'] = () => ({ result: { contents: [{ uri: 'politica://uso', text: 'versao: 2026-11-01\n\n- regra' }] } });
+    falso.rotas['tools/call'] = () => ({ result: { content: [{ type: 'text', text: '{}' }], structuredContent: { salas: [] } } });
+
+    await cliente.descobrirTools();
+    await cliente.lerVersaoPolitica();
+    await cliente.chamarTool('listar_salas', {});
+
+    const [lista, leitura, chamada] = falso.chamadas;
+    esperarEnvelope(lista!, 'tools/list');
+    esperarEnvelope(leitura!, 'resources/read', 'politica://uso');
+    expect(leitura!.body['params']['uri']).toBe('politica://uso');
+    esperarEnvelope(chamada!, 'tools/call', 'listar_salas');
+    expect(chamada!.body['params']['name']).toBe('listar_salas');
+    expect(chamada!.body['params']['arguments']).toEqual({});
+  });
+
+  it('traceparent vai em _meta so quando o contexto traz, request a request', async () => {
+    falso.rotas['resources/read'] = () => ({ result: { contents: [{ uri: 'politica://uso', text: 'versao: 1' }] } });
+    await cliente.descobrirTools({ traceparent: TP1 });
+    await cliente.lerVersaoPolitica();
+    await cliente.lerVersaoPolitica({ traceparent: TP2 });
+
+    const metas = falso.chamadas.map((r) => r.body['params']['_meta']['traceparent'] as unknown);
+    expect(metas).toEqual([TP1, undefined, TP2]);
+  });
+});
+
+describe('descoberta', () => {
+  it('descobrirTools devolve os nomes anunciados', async () => {
+    expect(await cliente.descobrirTools()).toEqual(['listar_salas', 'reservar_sala']);
+  });
+
+  it('faz tools/list (uma vez) antes do primeiro tools/call, com o traceparent da chamada', async () => {
+    falso.rotas['tools/call'] = () => ({ result: { content: [{ type: 'text', text: 'ok' }] } });
+    await cliente.chamarTool('listar_salas', {}, { traceparent: TP1 });
+    await cliente.chamarTool('listar_salas', {});
+
+    expect(falso.metodos()).toEqual(['tools/list', 'tools/call', 'tools/call']);
+    expect(falso.chamadas[0]!.body['params']['_meta']['traceparent']).toBe(TP1);
+  });
+
+  it('tool nao anunciada falha com ErroMcp sem enviar tools/call', async () => {
+    const erro = await cliente.chamarTool('voar_delorean', {}).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).message).toContain('voar_delorean');
+    expect(falso.metodos()).toEqual(['tools/list']);
+  });
+});
+
+describe('ciclo MRTR', () => {
+  it('input_required com enum vira alternativas na ordem, chave e requestState intactos', async () => {
+    falso.rotas['tools/call'] = () => inputRequired({ enum: ['sala-fusca', 'sala-mirante'] });
+    const r = await cliente.chamarTool('reservar_sala', ARGS);
+    expect(r).toEqual({
+      tipo: 'input_required',
+      chave: 'escolha_de_sala',
+      alternativas: ['sala-fusca', 'sala-mirante'],
+      requestState: ESTADO,
+      mensagem: 'Escolha uma alternativa.',
+    });
+  });
+
+  it('input_required com const vira [const]', async () => {
+    falso.rotas['tools/call'] = () => inputRequired({ const: 'sala-mirante' });
+    const r = await cliente.chamarTool('reservar_sala', ARGS);
+    expect(r.tipo === 'input_required' && r.alternativas).toEqual(['sala-mirante']);
+  });
+
+  it('retomarTool: id JSON-RPC novo, mesmos argumentos, inputResponses e requestState byte a byte', async () => {
+    falso.rotas['tools/call'] = (body) =>
+      body['params']['requestState'] === undefined
+        ? inputRequired({ enum: ['sala-fusca', 'sala-mirante'] })
+        : { result: { content: [{ type: 'text', text: 'reservado' }], structuredContent: { reservado: true, sala: 'sala-mirante' } } };
+
+    const r1 = await cliente.chamarTool('reservar_sala', ARGS, { traceparent: TP1 });
+    if (r1.tipo !== 'input_required') throw new Error('esperava input_required');
+    const r2 = await cliente.retomarTool(
+      'reservar_sala',
+      ARGS,
+      r1.chave,
+      { action: 'accept', content: { sala: 'sala-mirante' } },
+      r1.requestState,
+      { traceparent: TP2 },
+    );
+    expect(r2).toEqual({ tipo: 'completo', isError: false, texto: 'reservado', estruturado: { reservado: true, sala: 'sala-mirante' } });
+
+    const [, chamada, retry] = falso.chamadas;
+    expect(retry!.body['id']).not.toEqual(chamada!.body['id']);
+    esperarEnvelope(retry!, 'tools/call', 'reservar_sala');
+    expect(retry!.body['params']).toMatchObject({
+      name: 'reservar_sala',
+      arguments: ARGS,
+      inputResponses: { escolha_de_sala: { action: 'accept', content: { sala: 'sala-mirante' } } },
+    });
+    expect(retry!.body['params']['requestState']).toBe(ESTADO);
+    expect(retry!.body['params']['_meta']['traceparent']).toBe(TP2);
+    expect(chamada!.body['params']['inputResponses']).toBeUndefined();
+  });
+
+  it('decline vai como { action: "decline" }', async () => {
+    falso.rotas['tools/call'] = () => ({ result: { content: [{ type: 'text', text: '{}' }], structuredContent: { reservado: false, motivo: 'recusado' } } });
+    await cliente.descobrirTools();
+    const r = await cliente.retomarTool('reservar_sala', ARGS, 'k', { action: 'decline' }, ESTADO);
+    expect(r).toMatchObject({ tipo: 'completo', isError: false, estruturado: { reservado: false } });
+    expect(falso.chamadas[1]!.body['params']['inputResponses']).toEqual({ k: { action: 'decline' } });
+  });
+
+  it.each([
+    ['duas entradas em inputRequests', (): Resposta => {
+      const r = inputRequired({ enum: ['a'] }) as { result: Json };
+      r.result['inputRequests']['outra'] = r.result['inputRequests']['escolha_de_sala'];
+      return r;
+    }],
+    ['modo url', () => inputRequired({ enum: ['a'] }, { mode: 'url' })],
+    ['sala sem enum nem const', () => inputRequired({})],
+    ['sem requestState', (): Resposta => {
+      const r = inputRequired({ enum: ['a'] }) as { result: Json };
+      delete r.result['requestState'];
+      return r;
+    }],
+  ])('input_required malformado (%s) vira ErroMcp', async (_nome, resposta) => {
+    falso.rotas['tools/call'] = resposta;
+    await expect(cliente.chamarTool('reservar_sala', ARGS)).rejects.toBeInstanceOf(ErroMcp);
+  });
+});
+
+describe('resultado completo e erros', () => {
+  it('isError true e mapeado com o texto exato', async () => {
+    const msg = 'Duracao acima do limite: a politica permite no maximo 2 horas';
+    falso.rotas['tools/call'] = () => ({ result: { content: [{ type: 'text', text: msg }], isError: true } });
+    expect(await cliente.chamarTool('reservar_sala', ARGS)).toEqual({ tipo: 'completo', isError: true, texto: msg });
+  });
+
+  it('isError ausente vira false; blocos text sao concatenados', async () => {
+    falso.rotas['tools/call'] = () => ({ result: { content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } });
+    expect(await cliente.chamarTool('listar_salas', {})).toEqual({ tipo: 'completo', isError: false, texto: 'a\nb' });
+  });
+
+  it('erro JSON-RPC -32602 vira ErroMcp com codigo, sem ecoar o requestState', async () => {
+    falso.rotas['tools/call'] = (body) => ({
+      error: { code: -32602, message: `Invalid or expired requestState: ${String(body['params']['requestState'])}` },
+    });
+    await cliente.descobrirTools();
+    const erro = await cliente
+      .retomarTool('reservar_sala', ARGS, 'k', { action: 'decline' }, ESTADO)
+      .catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).codigo).toBe(-32602);
+    expect((erro as ErroMcp).message).not.toContain(ESTADO);
+    expect((erro as ErroMcp).message).toContain('Invalid or expired requestState');
+  });
+
+  it('falha de rede no tools/call vira ErroMcp e nao e repetida', async () => {
+    falso.rotas['tools/call'] = () => 'derrubar';
+    await expect(cliente.chamarTool('reservar_sala', ARGS)).rejects.toBeInstanceOf(ErroMcp);
+    expect(falso.metodos()).toEqual(['tools/list', 'tools/call']);
+  });
+
+  it('politica sem a linha versao no inicio vira ErroMcp', async () => {
+    falso.rotas['resources/read'] = () => ({ result: { contents: [{ uri: 'politica://uso', text: '# Politica\nversao: 1' }] } });
+    await expect(cliente.lerVersaoPolitica()).rejects.toBeInstanceOf(ErroMcp);
+  });
+
+  it('servidor fora do ar vira ErroMcp na conexao', async () => {
+    await falso.parar();
+    await expect(cliente.descobrirTools()).rejects.toBeInstanceOf(ErroMcp);
+  });
+});
