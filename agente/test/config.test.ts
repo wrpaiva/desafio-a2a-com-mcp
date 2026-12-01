@@ -26,6 +26,18 @@ describe('carregarConfig (agente)', () => {
 
   it('nao le REQUEST_STATE_SECRET (o segredo pertence ao servidor-mcp)', () => {
     const config = carregarConfig({ REQUEST_STATE_SECRET: 'qualquer' });
-    expect(Object.keys(config).sort()).toEqual(['mcpUrl', 'porta']);
+    expect(Object.keys(config).sort()).toEqual(['mcpUrl', 'porta', 'urlPublica']);
+  });
+
+  it('AGENTE_URL_PUBLICA: padrao derivado da porta, ou valor do ambiente', () => {
+    expect(carregarConfig({}).urlPublica.href).toBe('http://localhost:7300/a2a');
+    expect(carregarConfig({ AGENTE_PORT: '9000' }).urlPublica.href).toBe('http://localhost:9000/a2a');
+    expect(carregarConfig({ AGENTE_URL_PUBLICA: 'https://salas.example/a2a' }).urlPublica.href).toBe(
+      'https://salas.example/a2a',
+    );
+  });
+
+  it.each(['nao-e-url', 'ftp://x/a2a'])('rejeita AGENTE_URL_PUBLICA invalida %j', (url) => {
+    expect(() => carregarConfig({ AGENTE_URL_PUBLICA: url })).toThrow(ErroConfiguracao);
   });
 });

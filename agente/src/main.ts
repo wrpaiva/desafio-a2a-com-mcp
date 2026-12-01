@@ -1,35 +1,55 @@
 /**
  * Ponto de entrada do agente A2A.
  *
- * Fase 01: placeholder. Responde 501 em /a2a e /.well-known/agent-card.json.
- * Card, handlers JSON-RPC, Task store e ponte MCP entram nas fases 04-06.
+ * config -> cliente MCP (HTTP real) -> nucleo (Tasks + ponte MCP) -> servidor A2A (node:http).
+ * No boot, conecta e faz `tools/list` no MCP sem traceparent (com retry/backoff), para o
+ * probe `server/discover` do SDK nao cair dentro da primeira Task.
  */
-import { createServer } from 'node:http';
+import { criarAgentCard } from './a2a/card.js';
+import { iniciarDescobertaMcp, servicoAposDescoberta } from './a2a/descoberta.js';
+import { criarServidorA2A, type FuncaoLog } from './a2a/servidor.js';
+import { criarServicoAgente } from './bridge/index.js';
 import { carregarConfig, ErroConfiguracao, type ConfigAgente } from './config.js';
+import { criarClienteMcp } from './mcp/cliente.js';
+import { logAgente } from './observability/traceparent.js';
 
-const CAMINHOS_PLACEHOLDER = new Set(['/a2a', '/.well-known/agent-card.json']);
+const PRAZO_ENCERRAMENTO_MS = 5000;
 
 function iniciar(config: ConfigAgente): void {
-  const servidor = createServer((req, res) => {
-    const caminho = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (CAMINHOS_PLACEHOLDER.has(caminho)) {
-      res.writeHead(501, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ erro: 'nao implementado (fase 01)' }));
-      return;
-    }
-    res.writeHead(404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ erro: 'nao encontrado' }));
+  const log: FuncaoLog = (evento, campos) => logAgente(evento, campos);
+  const clienteMcp = criarClienteMcp({ url: config.mcpUrl });
+  const encerramento = new AbortController();
+
+  const descoberta = iniciarDescobertaMcp({ clienteMcp, log, sinal: encerramento.signal });
+  const nucleo = criarServicoAgente({ clienteMcp, log });
+  const servidor = criarServidorA2A({
+    servico: servicoAposDescoberta(nucleo, descoberta),
+    card: criarAgentCard(config.urlPublica),
+    log,
   });
 
   servidor.listen(config.porta, () => {
-    process.stderr.write(
-      `[agente] ouvindo em http://localhost:${config.porta}/a2a (MCP: ${config.mcpUrl.href})\n`,
-    );
+    log('agente.ouvindo', {
+      a2a: `http://localhost:${config.porta}/a2a`,
+      card: `http://localhost:${config.porta}/.well-known/agent-card.json`,
+      urlPublica: config.urlPublica.href,
+      mcp: config.mcpUrl.href,
+    });
+  });
+  servidor.on('error', (erro) => {
+    log('agente.erro_http', { motivo: erro.message });
+    process.exit(1);
   });
 
   const encerrar = (sinal: NodeJS.Signals): void => {
-    process.stderr.write(`[agente] ${sinal} recebido, encerrando\n`);
+    log('agente.encerrando', { sinal });
+    encerramento.abort();
     servidor.close(() => process.exit(0));
+    servidor.closeIdleConnections();
+    setTimeout(() => {
+      servidor.closeAllConnections();
+      process.exit(0);
+    }, PRAZO_ENCERRAMENTO_MS).unref();
   };
   process.once('SIGINT', encerrar);
   process.once('SIGTERM', encerrar);
