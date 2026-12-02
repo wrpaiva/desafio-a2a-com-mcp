@@ -6,7 +6,13 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { criarAgentCard } from '../src/a2a/card.js';
-import { criarServidorA2A } from '../src/a2a/servidor.js';
+import {
+  criarServidorA2A,
+  LIMITE_CORPO_PADRAO,
+  LIMITE_ID,
+  LIMITE_PARTES,
+  LIMITE_TEXTO_MENSAGEM,
+} from '../src/a2a/servidor.js';
 import type { CamposLog } from '../src/observability/traceparent.js';
 import {
   CODIGOS_A2A,
@@ -265,6 +271,41 @@ describe('erros JSON-RPC', () => {
     expect(status).toBe(413);
     expect(codigo(body)).toBe(CODIGOS_A2A.invalidRequest);
     expect(servico.envios).toHaveLength(0);
+  });
+});
+
+describe('limites de tamanho da mensagem (memoria do agente)', () => {
+  it.each([
+    ['texto acima do limite', { ...msgValida, parts: [{ text: 'x'.repeat(LIMITE_TEXTO_MENSAGEM + 1) }] }, /texto da mensagem acima de 2048/],
+    [
+      'soma dos textos acima do limite',
+      { ...msgValida, parts: [{ text: 'x'.repeat(1500) }, { text: 'y'.repeat(1500) }] },
+      /texto da mensagem acima de 2048/,
+    ],
+    ['partes demais', { ...msgValida, parts: Array.from({ length: LIMITE_PARTES + 1 }, () => ({ text: '' })) }, /acima de 16 partes/],
+    ['messageId longo', { ...msgValida, messageId: 'm'.repeat(LIMITE_ID + 1) }, /messageId acima de 128/],
+    ['taskId longo', { ...msgValida, taskId: 't'.repeat(LIMITE_ID + 1) }, /taskId acima de 128/],
+    ['contextId longo', { ...msgValida, contextId: 'c'.repeat(LIMITE_ID + 1) }, /contextId acima de 128/],
+  ])('%s: -32602 e nada chega ao nucleo', async (_nome, message, motivo) => {
+    const { status, body } = await rpc(enviar(message));
+    expect(status).toBe(200);
+    expect(codigo(body)).toBe(CODIGOS_A2A.invalidParams);
+    expect((body['error'] as { message: string }).message).toMatch(motivo);
+    expect(servico.envios).toHaveLength(0);
+  });
+
+  it('no limite exato passa', async () => {
+    const message = {
+      ...msgValida,
+      messageId: 'm'.repeat(LIMITE_ID),
+      parts: [{ text: 'x'.repeat(LIMITE_TEXTO_MENSAGEM) }],
+    };
+    await rpc(enviar(message));
+    expect(servico.envios).toHaveLength(1);
+  });
+
+  it('limite padrao do corpo e 64 KiB', () => {
+    expect(LIMITE_CORPO_PADRAO).toBe(64 * 1024);
   });
 });
 

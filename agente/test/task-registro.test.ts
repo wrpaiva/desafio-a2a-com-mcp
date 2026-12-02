@@ -129,7 +129,7 @@ describe('store e ids', () => {
     expect(() => s.inserir(registro())).toThrow(/duplicada/);
   });
 
-  it('acima do limite, remove as Tasks TERMINAIS mais antigas; nunca as nao terminais', () => {
+  it('acima do limite, remove primeiro as TERMINAIS mais antigas, depois as PAUSADAS; nunca WORKING', () => {
     const s = criarStoreTarefas({ limite: 3 });
     const mk = (id: string, estado: EstadoTarefa): RegistroTarefa => {
       const r = novoRegistro({ id, contextId: 'ctx-1', traceparent: TRACE, mensagemUsuario: msgUsuario });
@@ -144,9 +144,27 @@ describe('store e ids', () => {
     expect(['pausada', 'media', 'nova'].every((id) => s.existe(id))).toBe(true);
     s.inserir(mk('outra', 'TASK_STATE_INPUT_REQUIRED'));
     expect(s.existe('media')).toBe(false);
-    // so sobraram nao terminais: o limite e excedido em vez de perder Task viva
+    // sem terminais: sai a pausada mais antiga (a WORKING mais antiga fica)
     s.inserir(mk('mais', 'TASK_STATE_WORKING'));
-    expect(['pausada', 'nova', 'outra', 'mais'].every((id) => s.existe(id))).toBe(true);
+    expect(s.existe('pausada')).toBe(false);
+    expect(['nova', 'outra', 'mais'].every((id) => s.existe(id))).toBe(true);
+    s.inserir(mk('ultima', 'TASK_STATE_WORKING'));
+    expect(s.existe('outra')).toBe(false);
+    // so sobraram WORKING: o limite e excedido em vez de perder chamada em andamento
+    s.inserir(mk('extra', 'TASK_STATE_WORKING'));
+    expect(['nova', 'mais', 'ultima', 'extra'].every((id) => s.existe(id))).toBe(true);
+  });
+
+  it('pausas repetidas nao crescem sem limite: o store fica no limite', () => {
+    const s = criarStoreTarefas({ limite: 50 });
+    for (let i = 0; i < 500; i++) {
+      const r = novoRegistro({ id: `p-${i}`, contextId: 'ctx-1', traceparent: TRACE, mensagemUsuario: msgUsuario });
+      r.estado = 'TASK_STATE_INPUT_REQUIRED';
+      s.inserir(r);
+    }
+    expect(s.existe('p-449')).toBe(false);
+    expect(s.existe('p-450')).toBe(true);
+    expect(s.existe('p-499')).toBe(true);
   });
 
   it('ids no formato <prefixo>-<12 hex>', () => {

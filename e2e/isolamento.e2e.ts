@@ -55,6 +55,51 @@ describe.skipIf(!TEM_BUILD)('sistema e2e: isolamento de Tasks', () => {
     ]);
   });
 
+  it('N Tasks pausadas disputando a mesma alternativa: uma reserva por sala, nunca reserva dupla', async () => {
+    const DIA_N = '2026-11-05';
+    const ini = h('11:00', DIA_N);
+    const fim = h('12:00', DIA_N);
+    const N = 8;
+    const base = tarefa(await s.enviar(`reservar sala=sala-garagem inicio=${ini} fim=${fim} responsavel=Doc`));
+    expect(base.status.state).toBe('TASK_STATE_COMPLETED');
+
+    const pausadas = (
+      await Promise.all(
+        Array.from({ length: N }, (_, i) => s.enviar(`reservar sala=sala-garagem inicio=${ini} fim=${fim} responsavel=P${i}`)),
+      )
+    ).map(tarefa);
+    for (const t of pausadas) {
+      expect(t.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+      expect(textoStatus(t)).toBe('alternativas: sala-fusca, sala-mirante');
+    }
+
+    // 1a rodada: todas escolhem sala-fusca ao mesmo tempo -> uma vence; as outras sao
+    // pausadas de novo com a lista recalculada pelo servidor.
+    const r1 = (await Promise.all(pausadas.map((t) => s.enviar('escolha=sala-fusca', { taskId: t.id })))).map(tarefa);
+    const venc1 = r1.filter((t) => t.status.state === 'TASK_STATE_COMPLETED');
+    const resto = r1.filter((t) => t.status.state !== 'TASK_STATE_COMPLETED');
+    expect(venc1).toHaveLength(1);
+    expect(artefatoReserva(venc1[0])).toMatchObject({ sala: 'sala-fusca', inicio: ini, fim });
+    for (const t of resto) {
+      expect(t.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+      expect(textoStatus(t)).toBe('alternativas: sala-mirante');
+    }
+
+    // 2a rodada: as restantes escolhem sala-mirante -> uma vence; sem alternativas, as outras FAILED.
+    const r2 = (await Promise.all(resto.map((t) => s.enviar('escolha=sala-mirante', { taskId: t.id })))).map(tarefa);
+    const venc2 = r2.filter((t) => t.status.state === 'TASK_STATE_COMPLETED');
+    expect(venc2).toHaveLength(1);
+    expect(artefatoReserva(venc2[0])).toMatchObject({ sala: 'sala-mirante', inicio: ini, fim });
+    for (const t of r2.filter((x) => x.status.state !== 'TASK_STATE_COMPLETED')) {
+      expect(t.status.state).toBe('TASK_STATE_FAILED');
+      expect(textoStatus(t)).toBe('Sem alternativas disponiveis no intervalo');
+    }
+
+    for (const sala of ['sala-garagem', 'sala-fusca', 'sala-mirante']) {
+      expect(await conflitos(sala, ini, fim), sala).toHaveLength(1);
+    }
+  });
+
   it('continuacoes concorrentes da mesma Task: um unico retry MCP, uma COMPLETED, a outra erro, uma reserva so', async () => {
     const base = tarefa(await s.enviar(`reservar sala=sala-porao inicio=${h('09:00')} fim=${h('10:00')} responsavel=Doc`));
     expect(base.status.state).toBe('TASK_STATE_COMPLETED');

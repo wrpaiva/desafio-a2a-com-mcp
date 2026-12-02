@@ -12,9 +12,9 @@
  * O que fica aqui: descoberta preguicosa antes do primeiro tools/call, retry MRTR manual
  * (inputResponses + requestState ecoado), mapeamento para o contrato e erros como ErroMcp.
  * Nenhuma chamada e repetida em falha de rede (nada de retry automatico de tools/call).
- * Toda falha sem codigo JSON-RPC sai com `naoEnviado` (ver provaDeNaoEnvio): so com prova
- * de que o tools/call nao chegou ao servidor (e sem `definitivo`) o chamador pode reenviar
- * o mesmo requestState.
+ * `naoEnviado` so com prova de que o tools/call nao chegou ao servidor (ver provaDeNaoEnvio
+ * e antesDoEnvio); so sem codigo JSON-RPC e sem `definitivo` o chamador pode reenviar o
+ * mesmo requestState.
  */
 import {
   Client,
@@ -109,12 +109,12 @@ function paraErroMcp(erro: unknown, contexto: string, ocultar?: string): ErroMcp
 
 /**
  * Falha antes de o tools/call ser escrito (conexao/probe `server/discover`, tools/list da
- * descoberta implicita): o tools/call comprovadamente nao foi enviado. Erro de protocolo
- * (codigo numerico) continua erro de protocolo; tool nao anunciada e definitiva e fica fora.
+ * descoberta implicita): o tools/call nao foi enviado, qualquer que seja o erro. Erro de
+ * protocolo (ex.: -32603 no tools/list) mantem o codigo e tambem sai com `naoEnviado`.
  */
 function antesDoEnvio(erro: unknown, contexto: string): ErroMcp {
   const e = paraErroMcp(erro, contexto);
-  return e.codigo === undefined && !e.naoEnviado ? new ErroMcp(e.message, undefined, true) : e;
+  return e.naoEnviado ? e : new ErroMcp(e.message, e.codigo, true, e.definitivo);
 }
 
 export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {

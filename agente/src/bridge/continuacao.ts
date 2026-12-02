@@ -116,9 +116,10 @@ export async function continuarTarefa(
       deps.log('tarefa.estado', { task: reg.id, estado: reg.estado });
       return;
     }
-    if (recusadoAntesDaExecucao(erro) || (erro instanceof ErroMcp && erro.definitivo)) {
-      // Recusado antes da tool (CODIGOS_PRE_EXECUCAO, ex.: requestState expirado) ou falha
-      // definitiva sem envio (tool nao anunciada; reenviar nao adianta): terminal.
+    if (recusadoAntesDaExecucao(erro) || (erro instanceof ErroMcp && (erro.definitivo || erro.naoEnviado))) {
+      // Recusado antes da tool (CODIGOS_PRE_EXECUCAO, ex.: requestState expirado), falha
+      // definitiva sem envio (tool nao anunciada) ou erro de protocolo antes do envio (ex.:
+      // tools/list da descoberta): nada reservado, mas reenviar nao adianta. Terminal.
       falharPorErro(reg, erro, deps, pendente.requestState);
       return;
     }

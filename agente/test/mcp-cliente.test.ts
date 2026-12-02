@@ -403,6 +403,21 @@ describe('falha no tools/call: nao enviado x ambiguo', () => {
     expect(falso.metodos()).toEqual([]);
   });
 
+  it.each([-32603, -32000, -32602])(
+    '(a) erro de protocolo %i no tools/list da descoberta implicita: naoEnviado, codigo preservado, sem tools/call',
+    async (code) => {
+      falso.rotas['tools/list'] = () => ({ error: { code, message: 'falhou' } });
+      const erro = await cliente
+        .chamarTool('reservar_sala', ARGS)
+        .catch((e: unknown) => e);
+      expect(erro).toBeInstanceOf(ErroMcp);
+      expect((erro as ErroMcp).codigo).toBe(code);
+      expect((erro as ErroMcp).naoEnviado).toBe(true);
+      expect((erro as ErroMcp).definitivo).toBe(false);
+      expect(falso.metodos()).toEqual(['tools/list']);
+    },
+  );
+
   it('(b) socket derrubado depois que o servidor recebeu o request: ambiguo', async () => {
     falso.rotas['tools/call'] = () => 'derrubar';
     await cliente.descobrirTools();

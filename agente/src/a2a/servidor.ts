@@ -26,8 +26,17 @@ import type { AgentCard } from './card.js';
 
 export const CAMINHO_CARD = '/.well-known/agent-card.json';
 export const CAMINHO_A2A = '/a2a';
-/** Limite do corpo de um request JSON-RPC (1 MiB). */
-export const LIMITE_CORPO_PADRAO = 1024 * 1024;
+/** Limite do corpo de um request JSON-RPC (64 KiB; os pedidos do protocolo tem < 1 KiB). */
+export const LIMITE_CORPO_PADRAO = 64 * 1024;
+/**
+ * Limites de memoria por mensagem (tudo isso fica guardado na Task, no history):
+ * numero de partes, soma dos textos das partes e tamanho de cada id. Os comandos do protocolo tem bem
+ * menos que isso (`responsavel` vai ate 200 no servidor MCP). Acima -> -32602 e nada
+ * e guardado; sem eles, mensagens grandes repetidas esgotavam o heap do agente.
+ */
+export const LIMITE_TEXTO_MENSAGEM = 2048;
+export const LIMITE_PARTES = 16;
+export const LIMITE_ID = 128;
 
 export interface OpcoesServidorA2A {
   readonly servico: ServicoAgente;
@@ -82,11 +91,24 @@ export function validarParamsEnviarMensagem(params: unknown): ParamsEnviarMensag
   if (m['role'] !== 'ROLE_USER') throw erroParams('message.role deve ser ROLE_USER');
   const parts: unknown = m['parts'];
   if (!Array.isArray(parts)) throw erroParams('message.parts deve ser uma lista');
+  if (parts.length > LIMITE_PARTES) throw erroParams(`message.parts acima de ${LIMITE_PARTES} partes`);
   const taskId = m['taskId'];
   const contextId = m['contextId'];
   if (taskId !== undefined && !ehStringNaoVazia(taskId)) throw erroParams('message.taskId deve ser string');
   if (contextId !== undefined && !ehStringNaoVazia(contextId)) {
     throw erroParams('message.contextId deve ser string');
+  }
+  for (const [campo, valor] of [['messageId', m['messageId']], ['taskId', taskId], ['contextId', contextId]] as const) {
+    if (typeof valor === 'string' && valor.length > LIMITE_ID) {
+      throw erroParams(`message.${campo} acima de ${LIMITE_ID} caracteres`);
+    }
+  }
+  let texto = 0;
+  for (const p of parts as unknown[]) {
+    if (ehObjeto(p) && typeof p['text'] === 'string') texto += p['text'].length;
+  }
+  if (texto > LIMITE_TEXTO_MENSAGEM) {
+    throw erroParams(`texto da mensagem acima de ${LIMITE_TEXTO_MENSAGEM} caracteres`);
   }
   return {
     message: {

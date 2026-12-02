@@ -539,6 +539,9 @@ describe('continuacao: MCP inalcancavel, request comprovadamente nao enviado', (
     expect(textoStatus(r1)).toBe(textoStatus(t));
     expect(textoStatus(r1)).toBe('alternativas: sala-fusca, sala-mirante');
     expect(r1.history.at(-1)).toEqual(r1.status.message);
+    // a escolha aparece uma vez so no history (sai e volta pelo caminho da escolha invalida)
+    const escolhas = r1.history.filter((m) => m.parts.some((p) => p.text === 'escolha=sala-fusca'));
+    expect(escolhas).toHaveLength(1);
     for (const corpo of [JSON.stringify(r1), logs.join('\n')]) expect(corpo).not.toContain(SENTINELA);
     expect(logs.some((l) => l.startsWith('mcp.indisponivel'))).toBe(true);
 
@@ -620,6 +623,33 @@ describe('continuacao: falha ambigua (o servidor pode ter processado) -> FAILED,
     const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
     expect(r.status.state).toBe('TASK_STATE_FAILED');
     expect(textoStatus(r)).toBe(DESCONHECIDO);
+  });
+});
+
+describe('erro de protocolo antes do envio (tools/list da descoberta): nada enviado -> FAILED generico', () => {
+  const GENERICA = 'Falha ao processar o pedido no servidor MCP';
+  const descobertaFalhou = () => new ErroMcp(`Internal error ${SENTINELA}`, -32603, true);
+
+  it('Task nova -> FAILED generico (nao "resultado desconhecido")', async () => {
+    const { s, logs } = servico(() => {
+      throw descobertaFalhou();
+    });
+    const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00'), {});
+    expect(t.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(t)).toBe(GENERICA);
+    expect(logs.some((l) => l.startsWith('mcp.falha'))).toBe(true);
+  });
+
+  it('continuacao -> FAILED generico, sem devolver a pausa', async () => {
+    const { s } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca']);
+      throw descobertaFalhou();
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe(GENERICA);
+    expect(JSON.stringify(r)).not.toContain(SENTINELA);
   });
 });
 
