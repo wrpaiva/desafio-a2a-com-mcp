@@ -17,7 +17,9 @@
  *   espacos ou tabs. Nada de espaco em volta do `=`.
  * - sala/inicio/fim: um token sem espacos e nao vazio.
  * - responsavel: e a ultima chave e leva o resto da linha (trim), entao aceita
- *   nomes com espacos ou `=`. Nao vazio.
+ *   nomes com espacos ou `=`. Nao vazio. Uma chave do pedido precedida de espaco
+ *   dentro dele (` sala=`, ` inicio=`, ` fim=`, ` responsavel=`) e chave repetida
+ *   depois do responsavel -> invalido (`responsavel=Marty sala=z` nao vira nome).
  * - Texto com quebra de linha interna -> invalido (uma mensagem, um comando).
  * - escolha: `<id>` nao vazio, sem espacos e sem `=`.
  */
@@ -40,6 +42,8 @@ const FORMATO_ESCOLHA = 'escolha=<id> ou escolha=recusar';
 const RESERVAR =
   /^reservar[ \t]+sala=([^\s=]+)[ \t]+inicio=([^\s=]+)[ \t]+fim=([^\s=]+)[ \t]+responsavel=([^\r\n]*)$/;
 const ESCOLHA = /^escolha=([^\s=]+)$/;
+/** Chave do pedido repetida dentro do valor de responsavel (resto da linha). */
+const CHAVE_REPETIDA = /[ \t](sala|inicio|fim|responsavel)=/;
 
 function invalido(motivo: string): Comando {
   return { tipo: 'invalido', motivo };
@@ -56,6 +60,10 @@ export function interpretarMensagem(texto: string): Comando {
     const responsavel = resto?.trim();
     if (sala === undefined || inicio === undefined || fim === undefined || !responsavel) {
       return invalido(`pedido mal formado; esperado: ${FORMATO_RESERVAR}`);
+    }
+    const repetida = CHAVE_REPETIDA.exec(resto ?? '')?.[1];
+    if (repetida !== undefined) {
+      return invalido(`chave ${repetida} repetida depois de responsavel; esperado: ${FORMATO_RESERVAR}`);
     }
     return { tipo: 'reservar', sala, inicio, fim, responsavel };
   }

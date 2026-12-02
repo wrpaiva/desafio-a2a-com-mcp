@@ -27,6 +27,26 @@ describe('lerInstante', () => {
     expect(lerInstante(texto)).toBeUndefined();
   });
 
+  describe('fracao de segundo (resolucao de ms)', () => {
+    const base = Date.UTC(2026, 10, 3, 12, 0, 0);
+    it('zeros alem do ms sao aceitos e equivalem ao valor em ms', () => {
+      expect(lerInstante('2026-11-03T09:00:00.123000-03:00')).toBe(base + 123);
+      expect(lerInstante('2026-11-03T09:00:00.123-03:00')).toBe(base + 123);
+      expect(lerInstante('2026-11-03T09:00:00.0000-03:00')).toBe(base);
+      expect(lerInstante('2026-11-03T09:00:00.500000-03:00')).toBe(base + 500);
+      expect(lerInstante('2026-11-03T09:00:00.000000000Z')).toBe(Date.UTC(2026, 10, 3, 9, 0, 0));
+      expect(lerInstante('2026-11-03T09:00:00.5-03:00')).toBe(base + 500);
+      expect(lerInstante('2026-11-03T09:00:00.05-03:00')).toBe(base + 50);
+    });
+
+    it.each(['2026-11-03T09:00:00.0005-03:00', '2026-11-03T09:00:00.1234-03:00', '2026-11-03T09:00:00.000000001Z'])(
+      'rejeita fracao abaixo do ms %j (nao trunca)',
+      (texto) => {
+        expect(lerInstante(texto)).toBeUndefined();
+      },
+    );
+  });
+
   // Date.UTC mapeia anos 0-99 para 1900-1999; o parser nao pode herdar esse atalho.
   describe('anos 0000-0099 (calendario gregoriano proleptico)', () => {
     /** Instante esperado montado sem Date.UTC (que reinterpreta anos de 2 digitos). */

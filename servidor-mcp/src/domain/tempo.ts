@@ -18,7 +18,7 @@ export const OFFSET_SAO_PAULO_MS = -3 * HORA_MS;
 export function lerInstante(texto: string): number | undefined {
   const m = ISO.exec(texto);
   if (!m) return undefined;
-  const [, a, me, d, h, mi, s = '0', frac = '0', off = 'Z'] = m;
+  const [, a, me, d, h, mi, s = '0', frac = '', off = 'Z'] = m;
   const ano = Number(a);
   const mes = Number(me);
   const dia = Number(d);
@@ -26,7 +26,10 @@ export function lerInstante(texto: string): number | undefined {
   const minuto = Number(mi);
   const segundo = Number(s);
   if (mes < 1 || mes > 12 || dia < 1 || hora > 23 || minuto > 59 || segundo > 59) return undefined;
-  const ms = Math.floor(Number(`0.${frac}`) * 1000);
+  // Resolucao de ms: digitos alem do 3o so sao aceitos se forem todos zero. Truncar
+  // (.0005 -> .000) faria um fim 0,5 ms alem do limite passar na janela ou na duracao.
+  if (/[1-9]/.test(frac.slice(3))) return undefined;
+  const ms = Number(frac.slice(0, 3).padEnd(3, '0'));
   // Nao usa Date.UTC: ele mapeia anos 0-99 para 1900-1999 (0026 viraria 1926).
   const data = new Date(0);
   data.setUTCFullYear(ano, mes - 1, dia);

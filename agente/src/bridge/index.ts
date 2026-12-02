@@ -15,8 +15,9 @@
  * Decisoes:
  * - contextId: numa Task nova, o `contextId` enviado pelo cliente (string nao
  *   vazia) e reaproveitado, como manda o A2A (agrupa Tasks de uma conversa);
- *   sem ele, o agente gera `ctx-<12 hex>`. Na continuacao, o contextId do
- *   request e ignorado (vale o da Task).
+ *   sem ele, o agente gera `ctx-<12 hex>`. Na continuacao, contextId ausente e
+ *   aceito (vale o da Task); presente e diferente do da Task -> invalidParams
+ *   (-32602), como pede o A2A v1.0, sem tocar na Task nem chamar o MCP.
  * - traceparent: lido do header do request que ABRE a Task e guardado nela;
  *   cada request MCP da Task (resources/read, tools/call, retry) leva
  *   `filhoDe(trace da Task)`: mesmo trace-id, span-id novo. Header ausente ou
@@ -158,6 +159,10 @@ export function criarServicoAgente(opcoes: OpcoesServicoAgente): ServicoAgente {
 
   async function continuar(params: ParamsEnviarMensagem, taskId: string): Promise<RegistroTarefa> {
     const reg = obterOuFalhar(taskId);
+    const { contextId } = params.message;
+    if (typeof contextId === 'string' && contextId !== '' && contextId !== reg.contextId) {
+      throw new ErroA2A(`contextId nao corresponde ao da Task ${taskId}`, CODIGOS_A2A.invalidParams, { taskId });
+    }
     if (ehTerminal(reg.estado)) {
       throw new ErroA2A(
         `Task ${taskId} esta em estado terminal (${reg.estado}) e nao aceita mensagens`,

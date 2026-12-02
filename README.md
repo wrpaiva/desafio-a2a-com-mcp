@@ -146,7 +146,8 @@ npm run start:mcp 2> >(tee mcp-stderr.log >&2)
 grep -n -m1 'method=tools/list' mcp-stderr.log; grep -n -m1 'method=tools/call' mcp-stderr.log
 grep -n '<trace-id da primeira linha do validador>' mcp-stderr.log
 # passo 6: os pares de reservar_sala dos passos 7/8 e 9 (mesmo trace-id; em cada par, o id do retry e diferente do inicial)
-grep -n 'name=reservar_sala traceparent=00-4bf92f3577b34da6a3ce929d0e0e4736' mcp-stderr.log
+# (id numerico = request do agente; os curls diretos dos passos 11-12 usam o mesmo traceparent, mas id em string)
+grep -nE 'id=[0-9]+ name=reservar_sala traceparent=00-4bf92f3577b34da6a3ce929d0e0e4736' mcp-stderr.log
 ```
 
 Os passos 11 a 13 vão direto ao servidor MCP. Como o passo 8 já reservou a `sala-mirante`, o `input_required` do passo 11 oferece só `sala-fusca` (o `enum` tem uma entrada), o que é o comportamento esperado.
@@ -252,11 +253,16 @@ sequenceDiagram
 - **A2A escrito à mão.** O lado A2A é um handler JSON-RPC 2.0 sobre `node:http` (`agente/src/a2a/servidor.ts`), sem `@a2a-js/sdk` (ver limitação (a) abaixo). Ele atende `SendMessage` e `GetTask` de forma síncrona, com a resposta em `result.task`, como nos wires 08 a 10. A mensagem de pausa vai em `status.message` e no `history`.
 - **MCP stateless com respostas JSON.** O servidor usa `createMcpHandler(factory, { legacy: 'reject', responseMode: 'json' })`, com um `McpServer` novo por request e `inputRequired: { legacyShim: false }`, então não existe canal de volta (`servidor-mcp/src/server.ts`). A validação de `_meta`, de headers espelhados (`-32020`), de capability (`-32021`) e de `requestState` é nativa do SDK. A primeira linha do stderr do MCP é um aviso do próprio SDK sobre `responseMode: 'json'`.
 - **Cliente MCP sem auto-atendimento.** O agente cria o `Client` com `versionNegotiation` fixo em `2026-07-28`, `capabilities: { elicitation: { form: {} } }` e `inputRequired: { autoFulfill: false }`, então ele enxerga o `input_required` cru (`agente/src/mcp/cliente.ts`, l. 127–131). O SDK monta o `_meta` e os headers `MCP-Protocol-Version`, `Mcp-Method` e `Mcp-Name` a cada request.
-- **Descoberta no boot.** `agente/src/a2a/descoberta.ts` conecta e faz `tools/list` sem traceparent antes de atender qualquer Task, com backoff se o MCP ainda não estiver no ar. `chamar` (`cliente.ts`, l. 181) também garante um `tools/list` antes do primeiro `tools/call` e recusa uma tool que não foi anunciada. Não há lista de tools fixa no código.
+- **Descoberta no boot.** `agente/src/a2a/descoberta.ts` conecta e faz `tools/list` sem traceparent antes de atender qualquer Task, com backoff se o MCP ainda não estiver no ar. `chamar` (`cliente.ts`, l. 181) também garante um `tools/list` antes do primeiro `tools/call` e recusa uma tool que não foi anunciada. Não há lista de tools fixa no código. Tasks concorrentes que esperam essa descoberta implícita dividem um único `tools/list`, que leva só o traceparent da Task que o disparou: o traceparent de cada linha de log mostra quem originou aquele request.
 - **traceparent.** O header da requisição que abre a Task é guardado nela. Cada request MCP da Task (`resources/read`, `tools/call` e o retry) leva em `_meta.traceparent` o mesmo trace-id com um span-id novo (`filhoDe`). Se o header vier ausente ou inválido, o agente gera um trace por Task. As continuações reusam o trace da Task.
 - **Falha de transporte na continuação.** A pausa só é restaurada quando há prova de que o retry não chegou ao servidor MCP: a conexão nem foi aberta, ou seja, o erro de rede tem `syscall` igual a `connect` (`ECONNREFUSED`, `EHOSTUNREACH`, `ENETUNREACH`) ou `getaddrinfo` (`ENOTFOUND`, `EAI_AGAIN`); o mesmo código com outro `syscall` (por exemplo, `ECONNREFUSED` reportado num socket já aberto) não conta como prova. Num `AggregateError` do happy eyeballs, todas as tentativas precisam provar o não envio (`provaDeNaoEnvio`, em `agente/src/mcp/cliente.ts`, l. 87). Nesse caso, o `pendente` volta intacto, a Task volta a `INPUT_REQUIRED` com a mesma lista, e basta o cliente reenviar a escolha (`continuacao.ts`, l. 110–117). Qualquer falha ambígua (timeout, conexão cortada depois do envio, um código de erro de rede sem prova de não envio, resposta HTTP não-OK como um 5xx, resposta malformada, erro JSON-RPC fora do conjunto descrito a seguir) termina a Task em `FAILED` com exatamente `Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao` (`continuacao.ts`, l. 126–127). O servidor não é idempotente, e reenviar poderia duplicar uma reserva que talvez já exista. Um erro JSON-RPC só prova que nada foi reservado quando o código é um dos que o SDK do servidor emite **antes** de executar o handler da tool: `-32700`, `-32600`, `-32601`, `-32602`, `-32020`, `-32021` e `-32022` (`CODIGOS_PRE_EXECUCAO` e `recusadoAntesDaExecucao`, em `agente/src/mcp/contrato.ts`, l. 96 e l. 105). Nesse caso, como num `requestState` expirado ou adulterado (`-32602`), a Task também termina em `FAILED`, mas com a mensagem genérica `Falha ao processar o pedido no servidor MCP` (o detalhe vai só para o log). A exceção é o `-32602` com `Invalid tools/call result`, que o SDK emite *depois* do handler (resultado fora do schema de fio) e que conta como ambíguo. Qualquer outro código, como `-32603` (que o SDK também emite depois do handler) ou um código definido pelo servidor (inclusive `-32000`), é ambíguo e dá `Resultado da reserva desconhecido…`. A primeira chamada de `reservar_sala` segue a mesma regra: falha ambígua dá `Resultado da reserva desconhecido…`, e recusa antes da execução ou falha comprovadamente sem envio dá a mensagem genérica (`agente/src/bridge/index.ts`, `abrirTarefa`). Uma tool que não foi anunciada no `tools/list` também dá a mensagem genérica, sem que nada seja enviado, e o mesmo vale para qualquer falha antes do envio do `tools/call` (conexão ou `tools/list` da descoberta implícita, mesmo com erro JSON-RPC como `-32603`): nenhuma reserva foi pedida, então não cabe "resultado desconhecido". Não há retry automático.
 - **Resultado `complete` inesperado.** Um resultado `complete` com `reservado: true` mas sem os campos da reserva (ou com campos inválidos) indica que a reserva provavelmente foi criada, então a Task termina em `FAILED` com `Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao`, e não com uma mensagem que sugira que nada aconteceu. Num pedido de reserva, um `complete` sem `isError` em que `reservado` não é `true` termina em `FAILED` com `Resposta inesperada do servidor MCP`; numa recusa, só `reservado: false` leva a `CANCELED`, e qualquer outra resposta também dá `Resposta inesperada do servidor MCP` (`aplicarResultado`, em `agente/src/bridge/comum.ts`, l. 104).
 - **Limites de entrada das tools.** Os campos de texto das tools têm limites de tamanho no schema zod (`servidor-mcp/src/tools/entrada.ts`), publicados como `minLength`/`maxLength` no `inputSchema`: `sala` de 1 a 64 caracteres, `inicio` e `fim` de 1 a 40, e `responsavel` de 1 a 200. Um valor vazio ou maior que o limite recebe o erro de validação de entrada do próprio SDK (`isError` com `Input validation error: ...`), antes do handler. O motivo é que, sem teto, um `responsavel` enorme ficaria na memória e, num conflito, geraria um `requestState` maior que o limite de corpo HTTP, e o retry nunca concluiria. Consequência aceita: um id de sala com mais de 64 caracteres recebe o erro de schema em vez de `Sala inexistente: <id>`; os ids e horários do enunciado e do validador ficam bem abaixo dos limites, então nenhuma mensagem canônica muda.
+- **Chave repetida no pedido.** Como `responsavel` é a última chave e leva o resto da linha, `responsavel=Marty sala=z` viraria o nome "Marty sala=z". O parser (`agente/src/parser/pedido.ts`) rejeita qualquer chave do pedido (`sala=`, `inicio=`, `fim=`, `responsavel=`) precedida de espaço dentro do valor do responsável, e a Task termina em `FAILED` com `Pedido invalido: chave <k> repetida depois de responsavel; ...`. Nomes com espaços (`responsavel=Marty McFly`) ou com `=` continuam aceitos.
+- **`contextId` na continuação.** Uma continuação sem `contextId` é aceita e vale o da Task, que é o que o validador envia. Se o `contextId` vier e for diferente do da Task, o agente responde com o erro A2A `-32602` (`contextId nao corresponde ao da Task <id>`), como pede o A2A v1.0; a Task continua pausada e o MCP não é chamado.
+- **Código JSON-RPC só de erro de protocolo.** O agente só trata uma falha como erro JSON-RPC (com código) quando ela é um `ProtocolError` do SDK, isto é, uma resposta de erro do servidor. Qualquer outro erro com `code` numérico (por exemplo, um `DOMException` `AbortError`, código 20) é falha de transporte: ambígua, a menos que haja prova de não envio.
+- **Frações de segundo.** `lerInstante` (`servidor-mcp/src/domain/tempo.ts`) trabalha em milissegundos e não trunca dígitos além do 3º: uma fração como `.0005` ou `.1234` não cabe em ms, e o instante é rejeitado com `Intervalo invalido: fim deve ser posterior a inicio` (truncar deixaria um `fim` 0,5 ms além das 20:00 ou das 2 h passar). Zeros à direita (`.123000`, `.000000000`) continuam aceitos.
+- **Log sem injeção de campos.** Na linha `[mcp] method=... id=... name=... traceparent=...` (`servidor-mcp/src/protocol/log.ts`), todo valor do cliente vazio ou com espaço, `"`, `=` ou `\` sai como string JSON, com espaços e `=` escapados como `\uXXXX`. Assim um `method` como `tools/list traceparent=00-...` não forja um campo `traceparent=` nem casa com um grep pelo trace-id. Valores normais saem exatamente como antes.
 - **Determinismo.** Não há LLM nem SDK de provedor de LLM. O parser aceita só os formatos fixos (`reservar sala=... inicio=... fim=... responsavel=...` e `escolha=<id>|recusar`), e as mensagens do agente são fixas.
 - **Alternativas no retry.** Se a sala escolhida tiver sido ocupada entre a pausa e o retry, o domínio decide de novo e as novas alternativas são calculadas a partir da sala pedida originalmente (`salaBase`, em `reservar-sala.ts`, l. 77–86), não da escolhida.
 
@@ -305,7 +311,7 @@ O comentário de `httpStatusForErrorCode`, em `node_modules/@modelcontextprotoco
 Esta é a saída completa de uma execução real em 2026-12-02, produzida por `bash scripts/validar.sh` (equivale a `npm run validar:local`) com os dois processos recém-iniciados, Node v25.9.0 e Python 3.12.3. O bloco do validador abaixo não foi editado.
 
 ```
-trace-id desta execucao: 7a815a2b39501f1385f097a31df85155
+trace-id desta execucao: 9c611f781e810d5f4b6a3270a115131c
 procure esse valor no stderr do servidor MCP para conferir a propagacao do traceparent.
 
 PASS 01 tools/list traz as tres tools
@@ -354,20 +360,20 @@ O código de saída foi 0. Na mesma execução, o script imprimiu as evidências
 ```
 === evidencias (stderr do servidor MCP: <dir de --logs>/servidor-mcp.stderr.log) ===
 primeiro tools/list: 4:[mcp] method=tools/list id=0 traceparent=-
-primeiro tools/call: 6:[mcp] method=tools/call id="ebbe77d2931a" name=listar_salas traceparent=-
+primeiro tools/call: 6:[mcp] method=tools/call id="595cfe773b19" name=listar_salas traceparent=-
 ok: tools/list (linha 4) antes do primeiro tools/call (linha 6)
 
-linhas com o trace-id 7a815a2b39501f1385f097a31df85155:
-18:[mcp] method=tools/call id="38e21e885733" name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-39ffd7e16b7b7ef1-01
-30:[mcp] method=resources/read id=1 name=politica://uso traceparent=00-7a815a2b39501f1385f097a31df85155-5114d072b337e978-01
-31:[mcp] method=tools/call id=2 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-2f7332e02a1ac453-01
-32:[mcp] method=resources/read id=3 name=politica://uso traceparent=00-7a815a2b39501f1385f097a31df85155-b93f82cb00b65d11-01
-33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-98e3b589687b128c-01
-34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-f3e25dcf6cf5e058-01
+linhas com o trace-id 9c611f781e810d5f4b6a3270a115131c:
+18:[mcp] method=tools/call id="b0de6769a0e4" name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-aa050e50b04d5c46-01
+30:[mcp] method=resources/read id=1 name=politica://uso traceparent=00-9c611f781e810d5f4b6a3270a115131c-d78be953ec15e0e4-01
+31:[mcp] method=tools/call id=2 name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-4bc1147209e6a559-01
+32:[mcp] method=resources/read id=3 name=politica://uso traceparent=00-9c611f781e810d5f4b6a3270a115131c-0819d9d0b7e76397-01
+33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-ec842352780d6be1-01
+34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-b50bbfa8376314bc-01
 
 par reservar_sala de uma reserva pausada e retomada (ids diferentes):
-33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-98e3b589687b128c-01
-34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-f3e25dcf6cf5e058-01
+33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-ec842352780d6be1-01
+34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-9c611f781e810d5f4b6a3270a115131c-b50bbfa8376314bc-01
 
 ok: o segredo nao aparece em nenhum log
 ```
@@ -397,13 +403,13 @@ Os diretórios `dados/`, `validador/` e `exemplos/` são idênticos aos do start
 
 Resultados das execuções em 2026-12-02 (Node v25.9.0):
 
-- `npm test`: 17 arquivos, **473 testes passando**. São testes unitários do domínio, das tools (incluindo os limites de entrada), do codec de `requestState`, do log, do parser, do cliente MCP, da máquina de estados da Task, da ponte e do servidor A2A.
+- `npm test`: 17 arquivos, **496 testes passando**. São testes unitários do domínio, das tools (incluindo os limites de entrada), do codec de `requestState`, do log, do parser, do cliente MCP, da máquina de estados da Task, da ponte e do servidor A2A.
 - `npm run test:e2e`: 11 arquivos, **52 testes passando**. Eles cobrem o fluxo do avaliador, as bordas do A2A, o isolamento de Tasks concorrentes, o determinismo, a ordem de boot e a resiliência, incluindo restart do MCP e MCP fora do ar durante a continuação, e o boot de cada processo com a porta já ocupada (`EADDRINUSE`: mensagem clara e exit 1). Os harnesses consideram um processo pronto só quando ele escreve a própria linha "ouvindo" no stderr (não basta a porta aceitar conexão) e, se a porta efêmera sorteada for tomada antes do bind, tentam outra (número limitado de tentativas).
 - `npm run typecheck` e `npm run lint` passam sem erros.
 
 A CI (`.github/workflows/ci.yml`) tem quatro jobs; os dois que rodam o validador (`validador` e `runtime-node`) instalam Python 3.12:
 
-- `build-test` (Node 24): npm ci, build, lint, typecheck, `npm test` e `npm run test:e2e`;
-- `validador` (Node 24): `scripts/smoke-start.sh` e `scripts/validar.sh` (36/36);
+- `build-test` (Node 24): npm ci, build, lint, typecheck, `npm test` e `npm run test:e2e:sem-build` (os testes e2e sobre os `dist/` do build anterior, sem compilar de novo; localmente, `npm run test:e2e` continua fazendo o build antes);
+- `validador` (Node 24): `scripts/smoke-start.sh` e `scripts/validar.sh` (36/36). Os dois scripts passam o `REQUEST_STATE_SECRET` só ao processo do servidor MCP (atribuição no prefixo do comando, nunca em argv nem exportado para os outros processos) e, na checagem de porta ocupada, sondam 127.0.0.1 e ::1;
 - `runtime-node` (matriz Node 20 e 22): npm ci, build, `scripts/smoke-start.sh` e `scripts/validar.sh`, provando o caminho do avaliador no Node mínimo do enunciado. O smoke test sobe os processos com `npm run start:mcp` e `npm run start:agente`, confere o Agent Card (HTTP 200) e faz um `SendMessage` de sala livre que termina em `COMPLETED`;
 - `arquivos-protegidos`: falha se `dados/`, `validador/` ou `exemplos/` divergirem do starter.

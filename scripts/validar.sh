@@ -101,8 +101,9 @@ done
 # --- portas livres (depois do build, logo antes de subir: o build pode levar segundos) ---
 # Checagem so para uma mensagem clara; a garantia real e a prontidao abaixo, que espera a
 # linha "ouvindo" do PROPRIO processo (se outro tomar a porta antes, ele sai com EADDRINUSE).
+# Sonda IPv4 e IPv6 de loopback (um listener so em ::1 escaparia da sonda em 127.0.0.1).
 porta_ocupada() {
-  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || (exec 3<>"/dev/tcp/::1/$1") 2>/dev/null
 }
 for porta in "$MCP_PORT" "$AGENTE_PORT"; do
   if porta_ocupada "$porta"; then

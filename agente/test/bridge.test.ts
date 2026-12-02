@@ -347,6 +347,32 @@ describe('roteamento de continuacao', () => {
     expect(s.obterTarefa(t.id)).toEqual(t);
     expect(chamadas).toHaveLength(antes);
   });
+
+  it('contextId diferente do da Task -> ErroA2A invalidParams; Task segue pausada, sem chamar o MCP', async () => {
+    const { s, chamadas } = servico(padrao);
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    expect(t.status.state).toBe('TASK_STATE_INPUT_REQUIRED');
+    const antes = chamadas.length;
+    const e = await s
+      .enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id, contextId: 'ctx-de-outra-conversa' }), {})
+      .catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ErroA2A);
+    expect((e as ErroA2A).codigo).toBe(CODIGOS_A2A.invalidParams);
+    expect((e as ErroA2A).message).toBe(`contextId nao corresponde ao da Task ${t.id}`);
+    expect(s.obterTarefa(t.id)).toEqual(t);
+    expect(chamadas).toHaveLength(antes);
+    // a mesma escolha sem contextId (como o validador envia) ou com o contextId da Task conclui
+    const ok = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id, contextId: t.contextId }), {});
+    expect(ok.status.state).toBe('TASK_STATE_COMPLETED');
+  });
+
+  it('continuacao sem contextId e aceita (vale o da Task)', async () => {
+    const { s } = servico(padrao);
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-mirante', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_COMPLETED');
+    expect(r.contextId).toBe(t.contextId);
+  });
 });
 
 describe('continuacao (MRTR)', () => {

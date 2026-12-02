@@ -444,6 +444,26 @@ describe('falha no tools/call: nao enviado x ambiguo', () => {
     expect((await retomar(rapido)).naoEnviado).toBe(false);
     expect(falso.metodos()).toEqual(['tools/list', 'tools/call']);
   });
+
+  /** fetch que repassa tudo ao falso, mas faz o tools/call rejeitar com `erro`. */
+  function fetchQueFalhaNoToolsCall(erro: unknown): typeof fetch {
+    return (entrada, init) => {
+      const corpo = typeof init?.body === 'string' ? init.body : '';
+      if (corpo.includes('"tools/call"')) return Promise.reject(erro instanceof Error ? erro : new Error(String(erro)));
+      return fetch(entrada, init);
+    };
+  }
+
+  it.each([
+    ['DOMException AbortError (code 20)', () => new DOMException('This operation was aborted', 'AbortError')],
+    ['Error com code numerico', () => Object.assign(new Error('falha qualquer'), { code: 7 })],
+  ])('(e) %s no tools/call: nao e erro JSON-RPC (codigo undefined), ambiguo', async (_nome, criarErro) => {
+    const c = criarClienteMcp({ url, fetch: fetchQueFalhaNoToolsCall(criarErro()) });
+    await c.descobrirTools();
+    const erro = await retomar(c);
+    expect(recusadoAntesDaExecucao(erro)).toBe(false);
+    expect(erro.naoEnviado).toBe(false);
+  });
 });
 
 /**

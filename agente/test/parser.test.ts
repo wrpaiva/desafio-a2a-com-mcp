@@ -44,6 +44,8 @@ describe('interpretarMensagem: tolerancias documentadas', () => {
     ['varios espacos/tabs entre tokens', 'reservar  sala=s1\tinicio=a   fim=b responsavel=Doc', reservar('s1', 'a', 'b', 'Doc')],
     ['responsavel com espacos (resto da linha)', 'reservar sala=s1 inicio=a fim=b responsavel=Emmett  Brown ', reservar('s1', 'a', 'b', 'Emmett  Brown')],
     ['responsavel com =', 'reservar sala=s1 inicio=a fim=b responsavel=a=b', reservar('s1', 'a', 'b', 'a=b')],
+    ['responsavel nome composto', 'reservar sala=s1 inicio=a fim=b responsavel=Marty McFly', reservar('s1', 'a', 'b', 'Marty McFly')],
+    ['responsavel com palavra parecida com chave', 'reservar sala=s1 inicio=a fim=b responsavel=Doc xsala=1 Sala=2 fim', reservar('s1', 'a', 'b', 'Doc xsala=1 Sala=2 fim')],
     ['valores nao sao validados (nada de regra de dominio)', 'reservar sala=XYZ inicio=ontem fim=amanha responsavel=?', reservar('XYZ', 'ontem', 'amanha', '?')],
     ['inicio sem normalizacao (string preservada)', 'reservar sala=s inicio=2026-11-03T09:00:00.000Z fim=x responsavel=y', reservar('s', '2026-11-03T09:00:00.000Z', 'x', 'y')],
     ['escolha com id qualquer', 'escolha=RECUSAR', { tipo: 'escolha', sala: 'RECUSAR' }],
@@ -81,6 +83,19 @@ describe('interpretarMensagem: entradas malformadas viram invalido', () => {
     const c = interpretarMensagem(texto);
     expect(c.tipo).toBe('invalido');
     if (c.tipo === 'invalido') expect(c.motivo.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['sala', 'reservar sala=a inicio=b fim=c responsavel=Marty sala=z fim=d'],
+    ['inicio', 'reservar sala=a inicio=b fim=c responsavel=Marty McFly inicio=z'],
+    ['fim', 'reservar sala=a inicio=b fim=c responsavel=Marty\tfim=d'],
+    ['responsavel', 'reservar sala=a inicio=b fim=c responsavel=Marty responsavel=Biff'],
+    ['sala', 'reservar sala=a inicio=b fim=c responsavel= sala=z'],
+  ])('chave %s repetida depois de responsavel e invalida (nao vira parte do nome)', (chave, texto) => {
+    expect(interpretarMensagem(texto)).toEqual({
+      tipo: 'invalido',
+      motivo: `chave ${chave} repetida depois de responsavel; esperado: reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>`,
+    });
   });
 
   it('e deterministico (mesma entrada, mesmo resultado)', () => {

@@ -37,7 +37,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
-      - run: npm run test:e2e
+      # Os dist/ ja foram gerados pelo npm run build acima; test:e2e (local) faria o build de novo.
+      - run: npm run test:e2e:sem-build
 
   validador:
     name: validador oficial (36 verificacoes) contra processos recem-iniciados

@@ -10,7 +10,8 @@
 # Ambiente:
 #   SMOKE_MCP_PORT (7311), SMOKE_AGENTE_PORT (7310)  portas (diferentes das padrao,
 #                                        para nao colidir com processos ja no ar)
-#   REQUEST_STATE_SECRET                 opcional; se ausente, gera um so em memoria
+#   REQUEST_STATE_SECRET                 opcional; se ausente, gera um so em memoria.
+#                                        Vai apenas para o ambiente do npm run start:mcp
 #   PRONTIDAO_TIMEOUT_S (30)             prazo para os processos ficarem prontos
 set -euo pipefail
 
@@ -45,16 +46,24 @@ for arquivo in servidor-mcp/dist/main.js agente/dist/main.js; do
   [[ -f "$arquivo" ]] || { erro "$arquivo ausente; rode npm run build"; exit 2; }
 done
 
-porta_ocupada() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# Sonda IPv4 e IPv6 de loopback (um listener so em ::1 escaparia da sonda em 127.0.0.1).
+# Mensagem clara apenas; a garantia real e a prontidao pela linha "ouvindo", mais abaixo.
+porta_ocupada() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || (exec 3<>"/dev/tcp/::1/$1") 2>/dev/null
+}
 for porta in "$MCP_PORT_SMOKE" "$AGENTE_PORT_SMOKE"; do
   if porta_ocupada "$porta"; then erro "porta $porta ocupada"; exit 2; fi
 done
 
-# Segredo: exportado (como o README manda), nunca impresso nem passado em argv.
-if [[ -z "${REQUEST_STATE_SECRET:-}" ]]; then
-  REQUEST_STATE_SECRET="$(python3 -c "import secrets; print(secrets.token_hex(32))")"
+# Segredo: do ambiente ou gerado em memoria; nunca impresso nem passado em argv. Fica numa
+# variavel local NAO exportada e sai do ambiente do script, para que nenhum filho (python3,
+# curl, agente...) o herde: so o `npm run start:mcp` o recebe, por atribuicao-prefixo.
+if [[ -n "${REQUEST_STATE_SECRET:-}" ]]; then
+  segredo="$REQUEST_STATE_SECRET"
+else
+  segredo="$(python3 -c "import secrets; print(secrets.token_hex(32))")"
 fi
-export REQUEST_STATE_SECRET
+unset REQUEST_STATE_SECRET
 
 dir_logs="$(mktemp -d "${TMPDIR:-/tmp}/smoke-start.XXXXXX")"
 log_mcp="$dir_logs/servidor-mcp.log"
@@ -90,7 +99,7 @@ ao_sair() {
   fi
   # O segredo nao pode aparecer em nenhum log (padrao via stdin, fora do argv).
   # -s: um log que nao chegou a ser criado nao vira "No such file" no stderr.
-  if grep -q -s -i -F -f <(printf '%s\n' "$REQUEST_STATE_SECRET") "$log_mcp" "$log_agente"; then
+  if grep -q -s -i -F -f <(printf '%s\n' "$segredo") "$log_mcp" "$log_agente"; then
     erro "o valor de REQUEST_STATE_SECRET aparece nos logs"
     rc=3
   fi
@@ -123,7 +132,9 @@ agente_pronto() {
 }
 
 info "npm run start:mcp (MCP_PORT=$MCP_PORT_SMOKE)"
-MCP_PORT="$MCP_PORT_SMOKE" npm run start:mcp >"$log_mcp" 2>&1 &
+# Atribuicao como prefixo (e nao `env VAR=valor ...`): o bash poe o segredo so no ambiente
+# deste npm (e do node que ele inicia), sem passar o valor pelo argv de nenhum processo.
+REQUEST_STATE_SECRET="$segredo" MCP_PORT="$MCP_PORT_SMOKE" npm run start:mcp >"$log_mcp" 2>&1 &
 pid_mcp=$!
 esperar "servidor-mcp" "$pid_mcp" mcp_ouvindo
 

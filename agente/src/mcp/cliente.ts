@@ -12,12 +12,12 @@
  * O que fica aqui: descoberta preguicosa antes do primeiro tools/call, retry MRTR manual
  * (inputResponses + requestState ecoado), mapeamento para o contrato e erros como ErroMcp.
  * Nenhuma chamada e repetida em falha de rede (nada de retry automatico de tools/call).
- * `naoEnviado` so com prova de que o tools/call nao chegou ao servidor (ver provaDeNaoEnvio
- * e antesDoEnvio); so sem codigo JSON-RPC e sem `definitivo` o chamador pode reenviar o
- * mesmo requestState.
+ * `naoEnviado` so com prova de que o tools/call nao chegou ao servidor (provaDeNaoEnvio, antesDoEnvio);
+ * so sem codigo JSON-RPC (ProtocolError) e sem `definitivo` o chamador pode reenviar o requestState.
  */
 import {
   Client,
+  ProtocolError,
   StreamableHTTPClientTransport,
   type CallToolRequestParams,
   type FetchLike,
@@ -102,8 +102,8 @@ function paraErroMcp(erro: unknown, contexto: string, ocultar?: string): ErroMcp
   if (erro instanceof ErroMcp) return erro;
   const bruto = erro instanceof Error ? erro.message : String(erro);
   const mensagem = ocultar ? bruto.split(ocultar).join('[requestState]') : bruto;
-  const codigo = (erro as { code?: unknown } | null)?.code;
-  if (typeof codigo === 'number') return new ErroMcp(mensagem, codigo);
+  // Codigo JSON-RPC so de erro de protocolo do SDK (resposta de erro do servidor); DOMException etc. nao.
+  if (erro instanceof ProtocolError && Number.isInteger(erro.code)) return new ErroMcp(mensagem, erro.code);
   return new ErroMcp(`Falha MCP em ${contexto}: ${mensagem}`, undefined, provaDeNaoEnvio(erro));
 }
 
@@ -186,7 +186,7 @@ export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {
     let anunciadas: ReadonlySet<string>;
     let c: Client;
     try {
-      // A descoberta implicita que antecede o primeiro tools/call leva o mesmo traceparent.
+      // Descoberta implicita: Tasks concorrentes dividem um so tools/list, com o traceparent de quem o disparou.
       anunciadas = await garantirDescoberta(ctx);
       c = await cliente();
     } catch (erro) {

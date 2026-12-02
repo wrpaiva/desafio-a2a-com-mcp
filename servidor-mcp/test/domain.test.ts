@@ -40,6 +40,8 @@ describe('validacoes (consultarDisponibilidade e reservar)', () => {
     ['fim 1ms depois das 20:00', { sala: 'sala-porao', inicio: h('19:00'), fim: '2026-11-03T20:00:00.001-03:00' }, MENSAGENS.foraDaJanela],
     ['inicio 1ms antes das 08:00', { sala: 'sala-porao', inicio: '2026-11-03T07:59:59.999-03:00', fim: h('09:00') }, MENSAGENS.foraDaJanela],
     ['duracao 2h + 1ms', { sala: 'sala-porao', inicio: h('09:00'), fim: '2026-11-03T11:00:00.001-03:00' }, MENSAGENS.duracao],
+    ['duracao 2h + 0,5ms (fracao abaixo do ms nao e truncada)', { sala: 'sala-porao', inicio: h('08:00'), fim: '2026-11-03T10:00:00.0005-03:00' }, MENSAGENS.intervalo],
+    ['fim 0,4ms depois das 20:00 (fracao abaixo do ms nao e truncada)', { sala: 'sala-porao', inicio: h('19:00'), fim: '2026-11-03T20:00:00.0004-03:00' }, MENSAGENS.intervalo],
     ['ISO invalido no inicio', { sala: 'sala-porao', inicio: 'ontem', fim: h('10:00') }, MENSAGENS.intervalo],
     ['ISO invalido no fim', { sala: 'sala-porao', inicio: h('09:00'), fim: '2026-11-03T10:00:00' }, MENSAGENS.intervalo],
     ['ordem: sala antes do intervalo', pedido('sala-x', '10:00', '09:00'), MENSAGENS.salaInexistente('sala-x')],
@@ -64,6 +66,12 @@ describe('validacoes (consultarDisponibilidade e reservar)', () => {
   ])('aceita %s', (_nome, ini, fim) => {
     const r = criarServicoSalas().reservar(reserva('sala-porao', ini, fim));
     expect(r.tipo).toBe('criada');
+  });
+
+  it('aceita fracao com zeros alem do ms exatamente nos limites (08:00-10:00.000000, fim 20:00:00.0000)', () => {
+    const servico = criarServicoSalas();
+    expect(servico.reservar({ sala: 'sala-porao', inicio: '2026-11-03T08:00:00.000000-03:00', fim: '2026-11-03T10:00:00.000000-03:00', responsavel: 'Doc' }).tipo).toBe('criada');
+    expect(servico.reservar({ sala: 'sala-porao', inicio: h('18:00'), fim: '2026-11-03T20:00:00.0000-03:00', responsavel: 'Doc' }).tipo).toBe('criada');
   });
 
   it('CT-009: data no passado e permitida', () => {

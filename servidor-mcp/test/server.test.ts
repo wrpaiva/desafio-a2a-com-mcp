@@ -131,6 +131,39 @@ describe('log de requests no stderr', () => {
     expect(formatarLinhaRequest(null)).toBe('[mcp] method=- id=- traceparent=-');
   });
 
+  it('formatarLinhaRequest: valores comuns saem sem aspas, como antes', () => {
+    const tp = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    expect(formatarLinhaRequest({ id: 'd97a87d4d09d', method: 'tools/call', params: { _meta: { traceparent: tp } } }, 'reservar_sala')).toBe(
+      `[mcp] method=tools/call id="d97a87d4d09d" name=reservar_sala traceparent=${tp}`,
+    );
+    expect(formatarLinhaRequest({ id: 1, method: 'resources/read' }, 'politica://uso')).toBe(
+      '[mcp] method=resources/read id=1 name=politica://uso traceparent=-',
+    );
+  });
+
+  it('formatarLinhaRequest: espaco ou = no valor do cliente nao forja campo', () => {
+    const falso = 'traceparent=00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01';
+    const linha = formatarLinhaRequest({ id: `x ${falso}`, method: `tools/list ${falso}`, params: { _meta: { traceparent: `a ${falso}` } } }, `n ${falso}`);
+    expect(linha).toBe(
+      '[mcp] method="tools/list\\u0020traceparent\\u003d00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01"' +
+        ' id="x\\u0020traceparent\\u003d00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01"' +
+        ' name="n\\u0020traceparent\\u003d00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01"' +
+        ' traceparent="a\\u0020traceparent\\u003d00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01"',
+    );
+    // Exatamente um campo por chave, e nenhum grep por trace forjado casa.
+    expect(linha.match(/ traceparent=/g)).toHaveLength(1);
+    expect(linha).not.toContain('traceparent=00-feed');
+    expect(linha.split(' ')).toHaveLength(5);
+    // O valor entre aspas e JSON valido e decodifica para o texto original.
+    expect(JSON.parse(/^\[mcp\] method=(\S+)/.exec(linha)?.[1] ?? '')).toBe(`tools/list ${falso}`);
+  });
+
+  it('formatarLinhaRequest: vazio, aspas e barra invertida saem entre aspas; controle vira ?', () => {
+    expect(formatarLinhaRequest({ id: 1, method: '' })).toBe('[mcp] method="" id=1 traceparent=-');
+    expect(formatarLinhaRequest({ id: 1, method: 'a"b\\c' })).toBe('[mcp] method="a\\"b\\\\c" id=1 traceparent=-');
+    expect(formatarLinhaRequest({ id: 1, method: 'a\tb' })).toBe('[mcp] method=a?b id=1 traceparent=-');
+  });
+
   it('nunca loga argumentos nem requestState', () => {
     const linha = formatarLinhaRequest({
       id: 1,
