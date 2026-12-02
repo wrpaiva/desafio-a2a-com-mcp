@@ -22,6 +22,18 @@ export interface OpcoesCodec {
   readonly agora?: () => number;
 }
 
+/**
+ * Codec do SDK + prazo absoluto opcional no mint. A pausa MRTR inteira vale no maximo um
+ * TTL contado do PRIMEIRO conflito: um estado reemitido (escolha invalida, sala ocupada no
+ * meio tempo) leva o mesmo prazo, em vez de ganhar mais 15 minutos a cada nova pergunta.
+ */
+export interface CodecRequestState<T = unknown> extends RequestStateCodec<T> {
+  /** `expiraEm` (unix, segundos): o estado expira no menor entre ele e agora + TTL. */
+  mint(payload: T, ctx?: ServerContext, expiraEm?: number): Promise<string>;
+  /** Prazo (unix, segundos) de um estado mintado agora: agora + TTL. */
+  novoPrazo(): number;
+}
+
 interface Envelope<T> {
   readonly dados: T;
   /** Expiracao (unix, segundos) pelo relogio injetado. Coberta pelo HMAC. */
@@ -45,7 +57,7 @@ function codificacaoCanonica(state: string): boolean {
   );
 }
 
-export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: OpcoesCodec = {}): RequestStateCodec<T> {
+export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: OpcoesCodec = {}): CodecRequestState<T> {
   const ttl = opcoes.ttlSegundos ?? TTL_REQUEST_STATE_SEGUNDOS;
   if (!Number.isInteger(ttl) || ttl < TTL_MINIMO_SEGUNDOS || ttl > TTL_MAXIMO_SEGUNDOS) {
     throw new RangeError(`TTL do requestState fora da faixa ${TTL_MINIMO_SEGUNDOS}-${TTL_MAXIMO_SEGUNDOS}s: ${ttl}`);
@@ -61,9 +73,11 @@ export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: O
   });
 
   return {
-    mint(payload: T, ctx?: ServerContext): Promise<string> {
-      return base.mint({ dados: payload, expira: segundos() + ttl }, ctx);
+    mint(payload: T, ctx?: ServerContext, expiraEm?: number): Promise<string> {
+      const padrao = segundos() + ttl;
+      return base.mint({ dados: payload, expira: expiraEm === undefined ? padrao : Math.min(expiraEm, padrao) }, ctx);
     },
+    novoPrazo: () => segundos() + ttl,
     async verify(state: string, ctx: ServerContext): Promise<T> {
       // Falhas sao opacas ('malformed' | 'mac' | 'expired' | 'bind'); o SDK as traduz em -32602.
       if (!codificacaoCanonica(state)) throw new Error('malformed');

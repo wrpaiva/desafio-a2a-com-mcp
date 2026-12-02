@@ -240,3 +240,18 @@ describe('politica', () => {
     expect(p.texto).toContain('Duracao maxima de 2 horas por reserva.');
   });
 });
+
+describe('alternativasPara (so leitura)', () => {
+  it('devolve as alternativas atuais sem reservar nada; sem nenhuma, ErroDominio', () => {
+    const servico = criarServicoSalas();
+    const p = pedido('sala-garagem', '09:00', '10:00');
+    const antes = servico.alternativasPara(p);
+    expect(antes).toEqual(['sala-fusca', 'sala-mirante']);
+    expect(servico.consultarDisponibilidade(p).livre).toBe(true);
+    servico.reservar(reserva('sala-fusca', '09:00', '10:00'));
+    expect(servico.alternativasPara(p)).toEqual(['sala-mirante']);
+    servico.reservar(reserva('sala-mirante', '09:00', '10:00'));
+    expect(mensagemDe(() => servico.alternativasPara(p))).toBe(MENSAGENS.semAlternativa);
+    expect(mensagemDe(() => servico.alternativasPara(pedido('sala-x', '09:00', '10:00')))).toBe(MENSAGENS.salaInexistente('sala-x'));
+  });
+});

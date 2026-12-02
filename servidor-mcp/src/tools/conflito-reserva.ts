@@ -5,7 +5,8 @@
  * (uma elicitation form com `sala` em enum) e um requestState selado pelo codec com tudo o
  * que o retry precisa. O servidor nao guarda nada entre as duas chamadas, entao o retry
  * funciona mesmo depois de reiniciar o processo (com o mesmo segredo), e o mesmo estado
- * pode ser reapresentado enquanto nao expirar.
+ * pode ser reapresentado enquanto nao expirar. O prazo e o do PRIMEIRO conflito: estados
+ * reemitidos na mesma pausa herdam `prazo` (ver CodecRequestState).
  *
  * Retry: o SDK ja verificou o estado (HMAC, TTL, metodo) antes do handler; falha vira
  * -32602 no fio. Aqui so se usa o payload verificado. Os argumentos reenviados pelo
@@ -21,11 +22,11 @@ import {
   ProtocolErrorCode,
   type CallToolResult,
   type InputRequiredResult,
-  type RequestStateCodec,
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import type { PedidoReserva } from '../domain/contrato.js';
+import type { CodecRequestState } from '../protocol/request-state.js';
 import { resultadoJson } from './resultado.js';
 
 /** Chave de `inputRequests` escolhida pelo servidor; o cliente devolve a mesma. */
@@ -40,10 +41,12 @@ export const EstadoEscolhaSala = z.object({
   chave: z.string().min(1),
   pedido: z.object({ sala: z.string(), inicio: z.string(), fim: z.string(), responsavel: z.string() }),
   alternativas: z.array(z.string()).min(1),
+  /** Fim da pausa (unix, segundos), fixado no primeiro conflito. Ausente: estado antigo, vale o TTL. */
+  prazo: z.number().int().optional(),
 });
 export type EstadoEscolhaSala = z.infer<typeof EstadoEscolhaSala>;
 
-export type CodecEstado = RequestStateCodec<unknown>;
+export type CodecEstado = CodecRequestState;
 
 export type Escolha =
   | { readonly tipo: 'aceita'; readonly sala: string }
@@ -64,11 +67,12 @@ export async function pedirEscolha(
     chave: CHAVE_ESCOLHA,
     pedido: { sala: pedido.sala, inicio: pedido.inicio, fim: pedido.fim, responsavel: pedido.responsavel },
     alternativas: [...alternativas],
+    prazo: codec.novoPrazo(),
   };
   return pedirDeNovo(codec, ctx, estado);
 }
 
-/** Emite (de novo) o input_required a partir de um estado; o TTL recomeca. */
+/** Emite (de novo) o input_required a partir de um estado; o prazo da pausa nao recomeca. */
 export async function pedirDeNovo(
   codec: CodecEstado,
   ctx: ServerContext,
@@ -92,7 +96,7 @@ export async function pedirDeNovo(
         },
       }),
     },
-    requestState: await codec.mint(estado, ctx),
+    requestState: await codec.mint(estado, ctx, estado.prazo),
   });
 }
 

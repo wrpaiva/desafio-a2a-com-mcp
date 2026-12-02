@@ -71,7 +71,9 @@ async function retomar(
     case 'recusada':
       return naoReservado(escolha.motivo);
     case 'invalida':
-      return pedirDeNovo(codec, ctx, estado);
+      // Pergunta de novo com as alternativas ATUAIS (outra Task pode ter ocupado uma delas
+      // nesse meio tempo) e o mesmo prazo: repetir escolhas invalidas nao estende a pausa.
+      return perguntarDeNovo(servico, codec, ctx, estado);
     case 'aceita':
       // A sala escolhida pode ter sido ocupada nesse meio tempo: o dominio decide de novo, com
       // as alternativas relativas a sala pedida originalmente (salaBase). O estado reemitido
@@ -83,6 +85,22 @@ async function retomar(
         { salaBase: estado.pedido.sala },
       );
   }
+}
+
+async function perguntarDeNovo(
+  servico: ServicoSalas,
+  codec: CodecEstado,
+  ctx: ServerContext,
+  estado: EstadoEscolhaSala,
+): Promise<Resposta> {
+  let alternativas: readonly string[];
+  try {
+    alternativas = servico.alternativasPara(estado.pedido);
+  } catch (erro) {
+    if (erro instanceof ErroDominio) return resultadoErro(erro.message);
+    throw erro;
+  }
+  return pedirDeNovo(codec, ctx, { ...estado, alternativas: [...alternativas] });
 }
 
 async function tentarReservar(

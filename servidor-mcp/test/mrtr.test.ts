@@ -199,6 +199,22 @@ describe('retry', () => {
     expect(r.corpo.result?.structuredContent).toMatchObject({ reservado: true, sala: 'sala-mirante' });
   });
 
+  it('escolha invalida pergunta de novo com as alternativas ATUAIS (nao as seladas), sem reservar', async () => {
+    const servico = criarServicoSalas();
+    const { url } = await subir(servico);
+    const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
+    expect(p.enum).toEqual(['sala-fusca', 'sala-mirante']);
+    servico.reservar(pedido('sala-fusca', '14:00', '15:00', 'Outro'));
+    const de_novo = pausa(await retomar(url, GARAGEM_14, p.chave, aceitar('nope'), p.estado));
+    expect(de_novo.enum).toEqual(['sala-mirante']);
+    // e se nada mais estiver livre: isError do dominio, sem elicitation
+    servico.reservar(pedido('sala-mirante', '14:00', '15:00', 'Outro'));
+    const r = await retomar(url, GARAGEM_14, de_novo.chave, aceitar('nope'), de_novo.estado);
+    expect(r.corpo.result?.isError).toBe(true);
+    expect(texto(r)).toBe('Sem alternativas disponiveis no intervalo');
+    expect(r.corpo.result?.['inputRequests']).toBeUndefined();
+  });
+
   it('inputResponses ausente ou sem sala: pergunta de novo', async () => {
     const { url } = await subir();
     const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
@@ -357,6 +373,31 @@ describe('integridade do requestState', () => {
     expect(logs.join('\n')).toContain('expired');
   });
 
+  it('estados reemitidos na mesma pausa herdam o prazo do primeiro conflito (escolha invalida nao estende)', async () => {
+    let agora = Date.UTC(2026, 10, 3, 17, 0, 0);
+    const servico = criarServicoSalas();
+    const { url } = await subir(servico, { codec: { agora: () => agora } });
+    let p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
+    // escolhas invalidas a cada 5 min: cada uma devolve um estado novo...
+    for (let i = 0; i < 2; i++) {
+      agora += 5 * 60 * 1000;
+      p = pausa(await retomar(url, GARAGEM_14, p.chave, aceitar('nope'), p.estado));
+    }
+    // ...e a sala escolhida ocupada tambem reemite, ainda com o mesmo prazo
+    servico.reservar(pedido('sala-fusca', '14:00', '15:00', 'Outro'));
+    agora += 4 * 60 * 1000;
+    p = pausa(await retomar(url, GARAGEM_14, p.chave, aceitar('sala-fusca'), p.estado));
+    expect(p.enum).toEqual(['sala-mirante']);
+    // 14 min desde o primeiro conflito: o estado mais novo ainda vale
+    const dentro = await retomar(url, GARAGEM_14, p.chave, aceitar('nope'), p.estado);
+    p = pausa(dentro);
+    // passou do TTL contado do PRIMEIRO conflito (nao do ultimo estado): -32602
+    agora += (60 + 1) * 1000;
+    const fora = await retomar(url, GARAGEM_14, p.chave, aceitar('sala-mirante'), p.estado);
+    expect(fora.corpo.error?.code).toBe(-32602);
+    expect(servico.consultarDisponibilidade(pedido('sala-mirante', '14:00', '15:00')).livre).toBe(true);
+  });
+
   it('estado de tools/call e amarrado ao metodo: reapresentado em resources/read da -32602', async () => {
     const { url, logs } = await subir();
     const p = pausa(await chamarTool(url, 'reservar_sala', GARAGEM_14));
@@ -400,6 +441,21 @@ describe('integridade do requestState', () => {
 });
 
 describe('criarCodecRequestState', () => {
+  it('mint com expiraEm: expira no menor entre o prazo e agora + TTL', async () => {
+    let agora = Date.UTC(2026, 10, 3, 17, 0, 0);
+    const codec = criarCodecRequestState(new Uint8Array(32), { agora: () => agora });
+    const ctx = { mcpReq: { method: 'tools/call' } } as unknown as Parameters<typeof codec.verify>[1];
+    const inicio = Math.floor(agora / 1000);
+    expect(codec.novoPrazo()).toBe(inicio + TTL_REQUEST_STATE_SEGUNDOS);
+    const curto = await codec.mint({ n: 1 }, ctx, inicio + 60);
+    const longo = await codec.mint({ n: 2 }, ctx, inicio + 10 * TTL_REQUEST_STATE_SEGUNDOS);
+    agora += 61 * 1000;
+    await expect(codec.verify(curto, ctx)).rejects.toThrow('expired');
+    await expect(codec.verify(longo, ctx)).resolves.toEqual({ n: 2 });
+    agora += TTL_REQUEST_STATE_SEGUNDOS * 1000;
+    await expect(codec.verify(longo, ctx)).rejects.toThrow();
+  });
+
   it.each([0, 60, 299, 1801, 3600, 900.5])('recusa TTL fora de 5-30 min: %s', (ttl) => {
     expect(() => criarCodecRequestState(new Uint8Array(32), { ttlSegundos: ttl })).toThrow(RangeError);
   });

@@ -195,7 +195,7 @@ npm run lint        # eslint (type-aware)
 
 ## Onde a ponte acontece
 
-**Ida (MCP para A2A).** Quando `reservar_sala` encontra conflito com alternativas, o handler em `servidor-mcp/src/tools/reservar-sala.ts` (`registrarReservarSala`, l. 52–55) chama `pedirEscolha`. Essa função fica em `servidor-mcp/src/tools/conflito-reserva.ts` (l. 55) e delega para `pedirDeNovo` (l. 72). Nenhuma das duas chama o cliente de volta: elas *terminam* a resposta com `inputRequired({ inputRequests: { escolha_de_sala: inputRequired.elicit(...) }, requestState })`. A elicitation fica em form mode, com `sala` em `enum`, e o `requestState` sai de `codec.mint(...)` (l. 95), selado com o pedido original e as alternativas.
+**Ida (MCP para A2A).** Quando `reservar_sala` encontra conflito com alternativas, o handler em `servidor-mcp/src/tools/reservar-sala.ts` (`registrarReservarSala`, l. 52–55) chama `pedirEscolha`. Essa função fica em `servidor-mcp/src/tools/conflito-reserva.ts` (l. 58) e delega para `pedirDeNovo` (l. 76). Nenhuma das duas chama o cliente de volta: elas *terminam* a resposta com `inputRequired({ inputRequests: { escolha_de_sala: inputRequired.elicit(...) }, requestState })`. A elicitation fica em form mode, com `sala` em `enum`, e o `requestState` sai de `codec.mint(...)` (l. 99), selado com o pedido original, as alternativas e o prazo da pausa.
 
 No agente, `agente/src/mcp/mapeamento.ts` (`mapearInputRequired`, l. 97) lê o resultado cru. Em seguida, `aplicarResultado`, em `agente/src/bridge/comum.ts` (l. 104), guarda o estado pausado e transforma `resultType: "input_required"` em `TASK_STATE_INPUT_REQUIRED` com a mensagem `alternativas: <ids>`. O ponto está marcado com `// A PONTE (ida)` (l. 128–129). O estado pausado é `{toolName, argumentos, chave, requestState, alternativas}` e fica no campo interno `pendente` do registro da Task (`agente/src/task/registro.ts`, interface `Pendente` l. 20, campo l. 42). Ele nunca entra no DTO público, que `paraDto` (l. 156) monta por whitelist explícita.
 
@@ -206,7 +206,7 @@ No agente, `agente/src/mcp/mapeamento.ts` (`mapearInputRequired`, l. 97) lê o r
 - `inputResponses` na mesma chave, com `accept` + `content.sala`, ou `decline` para `escolha=recusar`;
 - o `requestState` ecoado byte a byte, sem decodificar.
 
-No servidor, o SDK verifica o estado antes do handler (`McpServer({ requestState: { verify } })`, em `servidor-mcp/src/server.ts`, l. 39). Depois, `retomar`, em `reservar-sala.ts` (l. 63), usa só o payload verificado (`lerEstadoSelado` e `lerEscolha`, em `conflito-reserva.ts`, l. 106 e l. 117) e conclui a reserva com os valores selados. O arquivo `agente/src/bridge/index.ts` tem um cabeçalho com esse mapa.
+No servidor, o SDK verifica o estado antes do handler (`McpServer({ requestState: { verify } })`, em `servidor-mcp/src/server.ts`, l. 39). Depois, `retomar`, em `reservar-sala.ts` (l. 63), usa só o payload verificado (`lerEstadoSelado` e `lerEscolha`, em `conflito-reserva.ts`, l. 110 e l. 121) e conclui a reserva com os valores selados. O arquivo `agente/src/bridge/index.ts` tem um cabeçalho com esse mapa.
 
 ```mermaid
 sequenceDiagram
@@ -231,14 +231,14 @@ sequenceDiagram
 
 ### Proteção e validade do `requestState`
 
-- **Utilitário oficial do SDK.** O `requestState` é criado com `createRequestStateCodec` de `@modelcontextprotocol/server`, que usa HMAC-SHA256, em `servidor-mcp/src/protocol/request-state.ts` (`criarCodecRequestState`, l. 48). O estado é **assinado, não cifrado**: o conteúdo é legível, mas qualquer alteração é detectada, como o enunciado permite. O codec está ligado ao método (`bind: ctx => ctx.mcpReq.method`), então um estado criado em `tools/call` não vale em outro método. O payload também é validado contra o schema da tool (`lerEstadoSelado`), e um estado assinado de outro formato vira `-32602`.
+- **Utilitário oficial do SDK.** O `requestState` é criado com `createRequestStateCodec` de `@modelcontextprotocol/server`, que usa HMAC-SHA256, em `servidor-mcp/src/protocol/request-state.ts` (`criarCodecRequestState`, l. 60). O estado é **assinado, não cifrado**: o conteúdo é legível, mas qualquer alteração é detectada, como o enunciado permite. O codec está ligado ao método (`bind: ctx => ctx.mcpReq.method`), então um estado criado em `tools/call` não vale em outro método. O payload também é validado contra o schema da tool (`lerEstadoSelado`), e um estado assinado de outro formato vira `-32602`.
 - **Validade.** O TTL é de **15 minutos (900 s)**, e o código recusa configurar qualquer valor fora da faixa de 300 a 1800 s exigida pelo desafio. Além do `exp` do SDK, o envelope leva uma expiração própria coberta pelo HMAC, que permite testar a expiração com relógio injetado.
 - **Chave.** A chave vem de `REQUEST_STATE_SECRET`, em hex com pelo menos 32 bytes, e é validada no boot (`servidor-mcp/src/config.ts`, `lerSegredo`). Se faltar, se não for hex ou se for curta, o processo termina com código 1 e uma mensagem que não ecoa o valor. A chave fica numa propriedade não enumerável da config, então `console.log` e `JSON.stringify` não a expõem. Ela nunca é logada, e `scripts/validar.sh` confere isso em todos os logs.
 - **Sem estado no servidor.** O servidor não guarda nada entre a pausa e o retry. O payload selado (`{v, tool, chave, pedido, alternativas}`) tem tudo o que é preciso, então o retry funciona depois de um restart do servidor MCP com o mesmo segredo (passo 12 acima).
 - **Argumentos do retry.** Os argumentos reenviados são ignorados e valem os valores selados (`retomar`). A escolha é conferida contra as alternativas seladas. Uma escolha fora delas gera um novo `input_required`, com um estado novo e um TTL que recomeça.
 - **Estado inválido.** Um estado adulterado, expirado ou apresentado em outro método é rejeitado pelo próprio SDK com `-32602`, antes do handler.
-- **Codificação canônica.** O decoder do SDK usa `atob`, que ignora os 2 bits de sobra do último caractere do MAC (32 bytes viram 43 caracteres base64url) e aceita `+`, `/`, `=` e espaços. Sem uma checagem extra, trocar o último caractere do token por um "vizinho" passaria pela verificação, e a frase "qualquer alteração é detectada" seria falsa. Por isso o `verify` do codec rejeita como `malformed` (`-32602`) qualquer token que não esteja no formato `v1.<corpo>.<mac>` com os dois segmentos em base64url canônico, ou seja, cuja recodificação não devolve exatamente a mesma string (`servidor-mcp/src/protocol/request-state.ts`, `codificacaoCanonica` l. 40, chamada em `verify` l. 69).
-- **Trade-off: o mesmo `requestState` pode ser apresentado mais de uma vez.** Como o servidor é stateless, ele não tem como saber se um estado válido já foi usado. Até expirar, o mesmo `requestState` pode voltar várias vezes, já que nada no protocolo marca um estado como consumido (o próprio validador guarda o estado da verificação 13 e o reapresenta nas verificações 17 e 19), e cada apresentação aceita roda o domínio de novo. Se a sala escolhida já estiver reservada, o domínio responde com um conflito novo. Mas um segundo `accept` com **outra** alternativa ainda livre criaria uma segunda reserva. A mitigação seria um nonce de uso único guardado no servidor, o que contraria a regra de que o servidor não guarda nada entre a pausa e o retry. Do lado do agente, a continuação toma o `pendente` antes do primeiro `await`, então o agente nunca reapresenta o mesmo estado.
+- **Codificação canônica.** O decoder do SDK usa `atob`, que ignora os 2 bits de sobra do último caractere do MAC (32 bytes viram 43 caracteres base64url) e aceita `+`, `/`, `=` e espaços. Sem uma checagem extra, trocar o último caractere do token por um "vizinho" passaria pela verificação, e a frase "qualquer alteração é detectada" seria falsa. Por isso o `verify` do codec rejeita como `malformed` (`-32602`) qualquer token que não esteja no formato `v1.<corpo>.<mac>` com os dois segmentos em base64url canônico, ou seja, cuja recodificação não devolve exatamente a mesma string (`servidor-mcp/src/protocol/request-state.ts`, `codificacaoCanonica` l. 52, chamada em `verify` l. 83).
+- **Trade-off: o mesmo `requestState` pode ser apresentado mais de uma vez.** Como o servidor é stateless, ele não tem como saber se um estado válido já foi usado. Até expirar, o mesmo `requestState` pode voltar várias vezes, já que nada no protocolo marca um estado como consumido (o próprio validador guarda o estado da verificação 13 e o reapresenta nas verificações 17 e 19), e cada apresentação aceita roda o domínio de novo. Se a sala escolhida já estiver reservada, o domínio responde com um conflito novo. Mas um segundo `accept` com **outra** alternativa ainda livre criaria uma segunda reserva. A mitigação seria um nonce de uso único guardado no servidor, o que contraria a regra de que o servidor não guarda nada entre a pausa e o retry. Do lado do agente, a continuação toma o `pendente` antes do primeiro `await`, então o agente nunca reapresenta o mesmo estado. Para a janela não crescer, a pausa inteira vale no máximo um TTL contado do **primeiro** conflito: o payload selado carrega esse prazo (`prazo`), e todo estado reemitido na mesma pausa (escolha inválida, ou sala escolhida ocupada nesse meio tempo) expira no mesmo instante, em vez de ganhar mais 15 minutos (`CodecRequestState`, em `request-state.ts`). E a nova pergunta depois de uma escolha inválida traz as alternativas **atuais**, recalculadas sem reservar nada (`alternativasPara` do domínio), e não as seladas, que podem ter sido ocupadas por outra Task.
 
 ### Onde fica o estado das Tasks
 
@@ -258,7 +258,7 @@ sequenceDiagram
 - **Resultado `complete` inesperado.** Um resultado `complete` com `reservado: true` mas sem os campos da reserva (ou com campos inválidos) indica que a reserva provavelmente foi criada, então a Task termina em `FAILED` com `Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao`, e não com uma mensagem que sugira que nada aconteceu. Num pedido de reserva, um `complete` sem `isError` em que `reservado` não é `true` termina em `FAILED` com `Resposta inesperada do servidor MCP`; numa recusa, só `reservado: false` leva a `CANCELED`, e qualquer outra resposta também dá `Resposta inesperada do servidor MCP` (`aplicarResultado`, em `agente/src/bridge/comum.ts`, l. 104).
 - **Limites de entrada das tools.** Os campos de texto das tools têm limites de tamanho no schema zod (`servidor-mcp/src/tools/entrada.ts`), publicados como `minLength`/`maxLength` no `inputSchema`: `sala` de 1 a 64 caracteres, `inicio` e `fim` de 1 a 40, e `responsavel` de 1 a 200. Um valor vazio ou maior que o limite recebe o erro de validação de entrada do próprio SDK (`isError` com `Input validation error: ...`), antes do handler. O motivo é que, sem teto, um `responsavel` enorme ficaria na memória e, num conflito, geraria um `requestState` maior que o limite de corpo HTTP, e o retry nunca concluiria. Consequência aceita: um id de sala com mais de 64 caracteres recebe o erro de schema em vez de `Sala inexistente: <id>`; os ids e horários do enunciado e do validador ficam bem abaixo dos limites, então nenhuma mensagem canônica muda.
 - **Determinismo.** Não há LLM nem SDK de provedor de LLM. O parser aceita só os formatos fixos (`reservar sala=... inicio=... fim=... responsavel=...` e `escolha=<id>|recusar`), e as mensagens do agente são fixas.
-- **Alternativas no retry.** Se a sala escolhida tiver sido ocupada entre a pausa e o retry, o domínio decide de novo e as novas alternativas são calculadas a partir da sala pedida originalmente (`salaBase`, em `reservar-sala.ts`, l. 75–84), não da escolhida.
+- **Alternativas no retry.** Se a sala escolhida tiver sido ocupada entre a pausa e o retry, o domínio decide de novo e as novas alternativas são calculadas a partir da sala pedida originalmente (`salaBase`, em `reservar-sala.ts`, l. 77–86), não da escolhida.
 
 ### Limitações dos SDKs (com evidência)
 
@@ -305,7 +305,7 @@ O comentário de `httpStatusForErrorCode`, em `node_modules/@modelcontextprotoco
 Esta é a saída completa de uma execução real em 2026-12-02, produzida por `bash scripts/validar.sh` (equivale a `npm run validar:local`) com os dois processos recém-iniciados, Node v25.9.0 e Python 3.12.3. O bloco do validador abaixo não foi editado.
 
 ```
-trace-id desta execucao: be0046aa843aa607028e2c4c18a56431
+trace-id desta execucao: 7a815a2b39501f1385f097a31df85155
 procure esse valor no stderr do servidor MCP para conferir a propagacao do traceparent.
 
 PASS 01 tools/list traz as tres tools
@@ -354,20 +354,20 @@ O código de saída foi 0. Na mesma execução, o script imprimiu as evidências
 ```
 === evidencias (stderr do servidor MCP: <dir de --logs>/servidor-mcp.stderr.log) ===
 primeiro tools/list: 4:[mcp] method=tools/list id=0 traceparent=-
-primeiro tools/call: 6:[mcp] method=tools/call id="5469345471f2" name=listar_salas traceparent=-
+primeiro tools/call: 6:[mcp] method=tools/call id="ebbe77d2931a" name=listar_salas traceparent=-
 ok: tools/list (linha 4) antes do primeiro tools/call (linha 6)
 
-linhas com o trace-id be0046aa843aa607028e2c4c18a56431:
-18:[mcp] method=tools/call id="084bea586b1c" name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-71a69668bbe895ea-01
-30:[mcp] method=resources/read id=1 name=politica://uso traceparent=00-be0046aa843aa607028e2c4c18a56431-1ba544f4246cd41f-01
-31:[mcp] method=tools/call id=2 name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-0a7a3348c61c5a4e-01
-32:[mcp] method=resources/read id=3 name=politica://uso traceparent=00-be0046aa843aa607028e2c4c18a56431-c55a1406a237b207-01
-33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-5f980975d85995ff-01
-34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-dc4dbb742a30a992-01
+linhas com o trace-id 7a815a2b39501f1385f097a31df85155:
+18:[mcp] method=tools/call id="38e21e885733" name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-39ffd7e16b7b7ef1-01
+30:[mcp] method=resources/read id=1 name=politica://uso traceparent=00-7a815a2b39501f1385f097a31df85155-5114d072b337e978-01
+31:[mcp] method=tools/call id=2 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-2f7332e02a1ac453-01
+32:[mcp] method=resources/read id=3 name=politica://uso traceparent=00-7a815a2b39501f1385f097a31df85155-b93f82cb00b65d11-01
+33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-98e3b589687b128c-01
+34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-f3e25dcf6cf5e058-01
 
 par reservar_sala de uma reserva pausada e retomada (ids diferentes):
-33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-5f980975d85995ff-01
-34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-be0046aa843aa607028e2c4c18a56431-dc4dbb742a30a992-01
+33:[mcp] method=tools/call id=4 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-98e3b589687b128c-01
+34:[mcp] method=tools/call id=5 name=reservar_sala traceparent=00-7a815a2b39501f1385f097a31df85155-f3e25dcf6cf5e058-01
 
 ok: o segredo nao aparece em nenhum log
 ```
@@ -397,7 +397,7 @@ Os diretórios `dados/`, `validador/` e `exemplos/` são idênticos aos do start
 
 Resultados das execuções em 2026-12-02 (Node v25.9.0):
 
-- `npm test`: 17 arquivos, **469 testes passando**. São testes unitários do domínio, das tools (incluindo os limites de entrada), do codec de `requestState`, do log, do parser, do cliente MCP, da máquina de estados da Task, da ponte e do servidor A2A.
+- `npm test`: 17 arquivos, **473 testes passando**. São testes unitários do domínio, das tools (incluindo os limites de entrada), do codec de `requestState`, do log, do parser, do cliente MCP, da máquina de estados da Task, da ponte e do servidor A2A.
 - `npm run test:e2e`: 11 arquivos, **52 testes passando**. Eles cobrem o fluxo do avaliador, as bordas do A2A, o isolamento de Tasks concorrentes, o determinismo, a ordem de boot e a resiliência, incluindo restart do MCP e MCP fora do ar durante a continuação, e o boot de cada processo com a porta já ocupada (`EADDRINUSE`: mensagem clara e exit 1). Os harnesses consideram um processo pronto só quando ele escreve a própria linha "ouvindo" no stderr (não basta a porta aceitar conexão) e, se a porta efêmera sorteada for tomada antes do bind, tentam outra (número limitado de tentativas).
 - `npm run typecheck` e `npm run lint` passam sem erros.
 

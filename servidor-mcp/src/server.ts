@@ -10,9 +10,9 @@ import {
   createMcpHandler,
   McpServer,
   type McpHttpHandler,
-  type RequestStateCodec,
 } from '@modelcontextprotocol/server';
 import type { ServicoSalas } from './domain/contrato.js';
+import type { CodecRequestState } from './protocol/request-state.js';
 import { registrarPolitica } from './resources/politica.js';
 import { registrarTools } from './tools/index.js';
 
@@ -21,7 +21,7 @@ export const INFO_SERVIDOR = { name: 'central-de-salas', version: '1.0.0' } as c
 export interface DependenciasServidor {
   readonly servico: ServicoSalas;
   /** Codec do requestState (MRTR). O SDK verifica o estado antes do handler; falha => -32602. */
-  readonly codec: RequestStateCodec<unknown>;
+  readonly codec: CodecRequestState;
   /** Destino de erros internos do SDK (motivo real de rejeicoes). Padrao: stderr. */
   readonly onerror?: (erro: Error) => void;
 }

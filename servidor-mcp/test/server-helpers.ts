@@ -34,6 +34,7 @@ export function servicoFalso(sobrescritas: Partial<ServicoSalas> = {}): ServicoS
     listarSalas: () => SALAS,
     consultarDisponibilidade: () => ({ livre: true, conflitos: [] }),
     reservar: (p) => ({ tipo: 'criada', reserva: { id: 'res-0003', ...p } }),
+    alternativasPara: () => ['sala-fusca', 'sala-mirante'],
     politica: () => POLITICA,
     ...sobrescritas,
   };

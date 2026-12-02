@@ -47,6 +47,13 @@ export function criarServicoSalasCom(repo: RepositorioSalas): ServicoSalas {
       return { tipo: 'conflito', alternativas: alts };
     },
 
+    alternativasPara(pedido) {
+      const { sala, intervalo } = validarPedido(repo.salas(), pedido);
+      const alts = alternativas(repo.salas(), repo.reservas(), sala, intervalo);
+      if (alts.length === 0) throw new ErroDominio(MENSAGENS.semAlternativa);
+      return alts;
+    },
+
     politica: () => politica,
   };
 }

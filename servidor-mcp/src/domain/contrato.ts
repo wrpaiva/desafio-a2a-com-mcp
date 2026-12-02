@@ -84,5 +84,11 @@ export interface ServicoSalas {
    * Alternativas relativas a `opcoes.salaBase` quando informada (ver OpcoesReserva).
    */
   reservar(pedido: PedidoReserva, opcoes?: OpcoesReserva): ResultadoReserva;
+  /**
+   * So leitura: valida o pedido (lanca ErroDominio) e devolve as alternativas ATUAIS a
+   * `pedido.sala` no intervalo (mesma regra do conflito). Sem nenhuma: ErroDominio(semAlternativa).
+   * Usada para perguntar de novo no MRTR sem reservar nada.
+   */
+  alternativasPara(pedido: PedidoIntervalo): readonly string[];
   politica(): Politica;
 }
