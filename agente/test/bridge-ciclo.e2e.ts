@@ -2,45 +2,19 @@
  * Integracao do nucleo (criarServicoAgente) com o cliente MCP REAL contra o
  * servidor-mcp/dist/main.js numa porta efemera. Projeto agente-e2e (`npm run test:e2e`).
  */
-import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { criarServicoAgente } from '../src/bridge/index.js';
 import { criarClienteMcp } from '../src/mcp/cliente.js';
 import type { ParamsEnviarMensagem, ServicoAgente, Tarefa } from '../src/task/contrato.js';
+import { pararProcesso, subirProcesso, type Processo } from './apoio/processo.js';
 
-const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 const MAIN = fileURLToPath(new URL('../../servidor-mcp/dist/main.js', import.meta.url));
 const TEM_BUILD = existsSync(MAIN);
 
 const h = (hora: string) => `2026-11-03T${hora}:00-03:00`;
-const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function portaLivre(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const porta = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(porta));
-    });
-  });
-}
-
-function aceita(porta: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const sock = createConnection({ host: '127.0.0.1', port: porta });
-    sock.once('connect', () => {
-      sock.destroy();
-      resolve(true);
-    });
-    sock.once('error', () => resolve(false));
-  });
-}
 
 let msg = 0;
 const pedido = (text: string, taskId?: string): ParamsEnviarMensagem => ({
@@ -49,22 +23,20 @@ const pedido = (text: string, taskId?: string): ParamsEnviarMensagem => ({
 const textoStatus = (t: Tarefa) => t.status.message?.parts.map((p) => p.text).join(' ');
 
 describe.skipIf(!TEM_BUILD)('nucleo do agente x servidor-mcp real', () => {
-  let proc: ChildProcess;
-  let stderr = '';
+  let servidor: Processo;
   let servico: ServicoAgente;
   const traceId = randomBytes(16).toString('hex');
   const traceparent = `00-${traceId}-${randomBytes(8).toString('hex')}-01`;
 
   beforeAll(async () => {
-    const porta = await portaLivre();
-    const env = { ...process.env, MCP_PORT: String(porta), REQUEST_STATE_SECRET: randomBytes(32).toString('hex') };
-    proc = spawn(process.execPath, [MAIN], { cwd: RAIZ, env, stdio: ['ignore', 'ignore', 'pipe'] });
-    proc.stderr?.setEncoding('utf8').on('data', (d: string) => (stderr += d));
-    const limite = Date.now() + 10_000;
-    while (!(await aceita(porta))) {
-      if (proc.exitCode !== null || Date.now() > limite) throw new Error(`servidor-mcp nao subiu:\n${stderr}`);
-      await espera(50);
-    }
+    // Pronto = a linha `ouvindo` do proprio filho nesta porta (ver apoio/processo.ts).
+    const segredo = randomBytes(32).toString('hex');
+    servidor = await subirProcesso({
+      main: MAIN,
+      env: (porta) => ({ ...process.env, MCP_PORT: String(porta), REQUEST_STATE_SECRET: segredo }),
+      pronto: (porta) => `[servidor-mcp] ouvindo em http://localhost:${porta}/`,
+    });
+    const porta = servidor.porta;
     servico = criarServicoAgente({
       clienteMcp: criarClienteMcp({ url: new URL(`http://127.0.0.1:${porta}/mcp`) }),
       log: () => undefined,
@@ -72,10 +44,7 @@ describe.skipIf(!TEM_BUILD)('nucleo do agente x servidor-mcp real', () => {
   });
 
   afterAll(async () => {
-    if (proc.exitCode !== null || proc.signalCode !== null) return;
-    const fim = new Promise<void>((r) => proc.once('exit', () => r()));
-    proc.kill('SIGTERM');
-    await fim;
+    await pararProcesso(servidor);
   });
 
   it('sala livre -> COMPLETED com artifact reserva e politica; trace propagado', async () => {
@@ -91,7 +60,7 @@ describe.skipIf(!TEM_BUILD)('nucleo do agente x servidor-mcp real', () => {
       responsavel: 'Doc',
       politica: '2026-11-01',
     });
-    const linhas = stderr.split('\n').filter((l) => l.startsWith('[mcp] ') && l.includes(`traceparent=00-${traceId}-`));
+    const linhas = servidor.saida().split('\n').filter((l) => l.startsWith('[mcp] ') && l.includes(`traceparent=00-${traceId}-`));
     expect(linhas.length).toBeGreaterThanOrEqual(2);
   });
 

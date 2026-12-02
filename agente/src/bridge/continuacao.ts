@@ -13,10 +13,11 @@
  *     entao reenviar o mesmo requestState e seguro (enquanto valer o TTL). O `pendente`
  *     e devolvido intacto e a Task volta a INPUT_REQUIRED com a mesma linha
  *     `alternativas: ...`; o cliente so precisa reenviar a escolha;
- *   - erro de protocolo JSON-RPC (ex.: -32602 requestState expirado/adulterado) ou falha
- *     `definitivo` (nada enviado, mas reenviar nao adianta: tool nao anunciada em tools/list;
- *     devolver a pausa criaria um laco) -> FAILED com a mensagem generica;
- *   - qualquer outra falha e AMBIGUA (timeout, conexao fechada depois do envio, HTTP 5xx,
+ *   - erro JSON-RPC emitido antes da tool (CODIGOS_PRE_EXECUCAO em mcp/contrato.ts, ex.:
+ *     -32602 requestState expirado/adulterado) ou falha `definitivo` (nada enviado, mas
+ *     reenviar nao adianta: tool nao anunciada em tools/list; devolver a pausa criaria um
+ *     laco) -> FAILED com a mensagem generica;
+ *   - qualquer outra falha e AMBIGUA (timeout, conexao fechada depois do envio, HTTP 5xx, -32603,
  *     resposta malformada): o servidor pode ter criado a reserva, e o retry MRTR NAO e
  *     idempotente (reexecutar o mesmo requestState conflitaria com a propria reserva).
  *     -> FAILED com `Resultado da reserva desconhecido: ...`; o pendente e descartado.
@@ -29,7 +30,7 @@
  * repetidas (escolha invalida ou MCP fora do ar); as seguintes so atualizam o
  * status.message, para o history nao crescer sem limite.
  */
-import { ErroMcp, type RespostaElicitation } from '../mcp/contrato.js';
+import { ErroMcp, recusadoAntesDaExecucao, type RespostaElicitation } from '../mcp/contrato.js';
 import type { Comando } from '../parser/pedido.js';
 import type { Mensagem } from '../task/contrato.js';
 import {
@@ -115,13 +116,13 @@ export async function continuarTarefa(
       deps.log('tarefa.estado', { task: reg.id, estado: reg.estado });
       return;
     }
-    if (erro instanceof ErroMcp && (erro.codigo !== undefined || erro.definitivo)) {
-      // Erro de protocolo (ex.: requestState expirado: o servidor recusou) ou falha definitiva
-      // sem envio (tool nao anunciada; reenviar nao adianta): terminal.
+    if (recusadoAntesDaExecucao(erro) || (erro instanceof ErroMcp && erro.definitivo)) {
+      // Recusado antes da tool (CODIGOS_PRE_EXECUCAO, ex.: requestState expirado) ou falha
+      // definitiva sem envio (tool nao anunciada; reenviar nao adianta): terminal.
       falharPorErro(reg, erro, deps, pendente.requestState);
       return;
     }
-    // Ambiguo: a reserva pode existir. Terminal, sem reenviar o requestState.
+    // Ambiguo (inclui -32603 e codigos do servidor): a reserva pode existir. Terminal, sem reenviar.
     falharPorErro(reg, erro, deps, pendente.requestState, MENSAGENS.resultadoDesconhecido, 'mcp.resultado_desconhecido');
   }
 }

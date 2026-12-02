@@ -40,8 +40,9 @@ export type ResultadoTool =
 
 /**
  * Erro do lado MCP. Tres familias, e so a segunda permite reenviar o mesmo request:
- * - protocolo JSON-RPC (`codigo` numerico, ex.: -32602 requestState expirado/adulterado,
- *   -32021): o servidor recebeu e respondeu com erro;
+ * - protocolo JSON-RPC (`codigo` numerico): o servidor recebeu e respondeu com erro. So os
+ *   codigos de CODIGOS_PRE_EXECUCAO (ex.: -32602 requestState expirado/adulterado, -32021)
+ *   provam que nada foi executado; os demais (ex.: -32603) sao ambiguos;
  * - nao enviado (`naoEnviado: true`, sem `codigo`): ha PROVA de que o request nunca chegou
  *   ao servidor (conexao recusada, host/rede inalcancavel, DNS, ou falha antes de escrever o
  *   request, ex.: conexao/descoberta). Reenviar e seguro;
@@ -63,6 +64,48 @@ export class ErroMcp extends Error {
   ) {
     super(message);
   }
+}
+
+/**
+ * Codigos JSON-RPC que o SDK do servidor (`@modelcontextprotocol/server` 2.4.0) emite ANTES de
+ * invocar o handler da tool: com eles o servidor recusou o request e nada foi reservado.
+ * Verificado em node_modules/@modelcontextprotocol/server/dist (src-* = core, mcp-* = Server/McpServer):
+ * - -32700 parse error: corpo ilegivel/JSON invalido (index.mjs, createMcpHandler);
+ * - -32600 invalid request: corpo que nao e request JSON-RPC, batch (src-*, degrau `jsonrpc-shape`);
+ * - -32601 method not found: metodo fora do registro (src-*, Protocol._onrequest);
+ * - -32602 invalid params: `_meta` ausente/malformado (src-*, degrau `envelope`, HTTP 400),
+ *   params invalidos (Server._wrapHandler, antes do handler), requestState invalido/expirado
+ *   (_invokeInputRequiredCapableHandler/_verifyRequestState), tool inexistente (McpServer);
+ * - -32020 header mismatch: headers x corpo (src-*, degraus `era-classification` e
+ *   `standard-header-validation`, pre-dispatch);
+ * - -32021 capability ausente: pre-dispatch (index.mjs) ou depois de o handler devolver
+ *   `input_required`; no MRTR isso significa que a operacao nao foi concluida (o servidor
+ *   pede input antes de reservar), entao nada foi reservado;
+ * - -32022 versao de protocolo nao suportada (degrau `era-classification`, Protocol._onrequest).
+ *
+ * Conflito do -32602: o mesmo codigo sai DEPOIS do handler quando o resultado da tool nao
+ * passa no schema de fio de tools/call (Server._wrapHandler, `Invalid tools/call result: ...`).
+ * A falha de `outputSchema` do McpServer NAO e erro JSON-RPC: e capturada e vira resultado
+ * `isError`. Decisao conservadora: -32602 continua "recusado antes" (requestState expirado
+ * precisa da mensagem generica), exceto a mensagem pos-handler, que e tratada como ambigua.
+ *
+ * Fora do conjunto (ambiguos): -32603 (erro interno: o SDK o emite tambem depois do handler,
+ * ex.: falha ao codificar o resultado ou excecao sem codigo) e qualquer codigo do servidor,
+ * inclusive -32000 (usado pelo SDK em 413/415, mas tambem livre para a aplicacao).
+ */
+export const CODIGOS_PRE_EXECUCAO: ReadonlySet<number> = new Set([-32700, -32600, -32601, -32602, -32020, -32021, -32022]);
+
+/** Prefixo do -32602 que o SDK emite DEPOIS do handler (resultado fora do schema de fio). */
+const PREFIXO_RESULTADO_INVALIDO = 'Invalid tools/call result';
+
+/**
+ * true so para ErroMcp de protocolo que prova recusa antes da execucao da tool (nada foi
+ * reservado); qualquer outro codigo numerico e ambiguo. Sem codigo: false (ver `naoEnviado`).
+ */
+export function recusadoAntesDaExecucao(erro: unknown): boolean {
+  if (!(erro instanceof ErroMcp) || erro.codigo === undefined) return false;
+  if (!CODIGOS_PRE_EXECUCAO.has(erro.codigo)) return false;
+  return !(erro.codigo === -32602 && erro.message.includes(PREFIXO_RESULTADO_INVALIDO));
 }
 
 export interface ClienteMcp {

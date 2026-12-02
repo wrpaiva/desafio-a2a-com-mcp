@@ -71,7 +71,12 @@ describe.skipIf(!TEM_BUILD)('sistema e2e: resiliencia com o MCP fora do ar', () 
     const inicio = Date.now();
     const t = tarefa(await sis.enviar(`reservar sala=sala-porao inicio=${h('09:00')} fim=${h('10:00')} responsavel=Doc`, { traceparent }));
     expect(t.status.state).toBe('TASK_STATE_COMPLETED');
-    expect(Date.now() - inicio).toBeLessThan(5000);
+    // Prova so que o SendMessage NAO trava (descoberta presa, ou esperando o timeout de 60 s
+    // do SDK). Que ele acorda o backoff em vez de esperar o sono e coberto de forma
+    // deterministica em agente/test/a2a-descoberta.test.ts; aqui, um limite de relogio
+    // apertado (< 5 s, o backoff maximo) flakaria em runner lento. 15 s: acima do backoff
+    // maximo (5 s), bem abaixo dos 60 s do SDK e do testTimeout (30 s).
+    expect(Date.now() - inicio).toBeLessThan(15_000);
     expect(sis.agente.stderr).toContain('mcp.descoberta.ok');
 
     const linhas = sis.linhasMcp();

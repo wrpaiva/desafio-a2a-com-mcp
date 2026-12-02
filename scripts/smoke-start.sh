@@ -22,6 +22,21 @@ PRONTIDAO_TIMEOUT_S="${PRONTIDAO_TIMEOUT_S:-30}"
 erro() { printf '[smoke-start] ERRO: %s\n' "$*" >&2; }
 info() { printf '[smoke-start] %s\n' "$*"; }
 
+# Portas: so digitos, sem zero a esquerda (evita `(( 08 ))` octal no bash), 1..65535, distintas.
+for par in "SMOKE_MCP_PORT=$MCP_PORT_SMOKE" "SMOKE_AGENTE_PORT=$AGENTE_PORT_SMOKE"; do
+  valor="${par#*=}"
+  if ! [[ "$valor" =~ ^[1-9][0-9]{0,4}$ ]] || (( 10#$valor > 65535 )); then
+    erro "${par%%=*} invalida: '$valor' (esperado 1..65535, sem zeros a esquerda)"
+    exit 2
+  fi
+done
+if [[ "$MCP_PORT_SMOKE" == "$AGENTE_PORT_SMOKE" ]]; then
+  erro "SMOKE_MCP_PORT e SMOKE_AGENTE_PORT nao podem ser iguais"; exit 2
+fi
+if ! [[ "$PRONTIDAO_TIMEOUT_S" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  erro "PRONTIDAO_TIMEOUT_S invalido: '$PRONTIDAO_TIMEOUT_S' (esperado segundos, 1..9999)"; exit 2
+fi
+
 for cmd in node npm python3 curl; do
   command -v "$cmd" >/dev/null 2>&1 || { erro "comando obrigatorio ausente: $cmd"; exit 2; }
 done
@@ -44,6 +59,8 @@ export REQUEST_STATE_SECRET
 dir_logs="$(mktemp -d "${TMPDIR:-/tmp}/smoke-start.XXXXXX")"
 log_mcp="$dir_logs/servidor-mcp.log"
 log_agente="$dir_logs/agente.log"
+: >"$log_mcp"
+: >"$log_agente"
 
 # Controle de jobs ligado: cada job em background vira lider do proprio grupo de
 # processos (pgid = pid do job), e `kill -- -<pgid>` derruba o npm e o node filho.
@@ -68,11 +85,12 @@ ao_sair() {
   encerrar_grupo "$pid_mcp"
   wait 2>/dev/null || true
   if (( rc != 0 )); then
-    echo "--- stderr/stdout do servidor MCP ---" >&2; cat "$log_mcp" >&2 || true
-    echo "--- stderr/stdout do agente ---" >&2; cat "$log_agente" >&2 || true
+    echo "--- stderr/stdout do servidor MCP ---" >&2; cat "$log_mcp" >&2 2>/dev/null || true
+    echo "--- stderr/stdout do agente ---" >&2; cat "$log_agente" >&2 2>/dev/null || true
   fi
   # O segredo nao pode aparecer em nenhum log (padrao via stdin, fora do argv).
-  if grep -q -i -F -f <(printf '%s\n' "$REQUEST_STATE_SECRET") "$log_mcp" "$log_agente"; then
+  # -s: um log que nao chegou a ser criado nao vira "No such file" no stderr.
+  if grep -q -s -i -F -f <(printf '%s\n' "$REQUEST_STATE_SECRET") "$log_mcp" "$log_agente"; then
     erro "o valor de REQUEST_STATE_SECRET aparece nos logs"
     rc=3
   fi
@@ -93,15 +111,21 @@ esperar() {
     sleep 0.2
   done
 }
+# Prontidao pela linha "ouvindo" do PROPRIO processo (nao "a porta aceita conexao", que um
+# processo alheio que tomou a porta tambem satisfaria; nesse caso o nosso sai com EADDRINUSE).
+mcp_ouvindo() {
+  grep -q -s -F "[servidor-mcp] ouvindo em http://localhost:$MCP_PORT_SMOKE/" "$log_mcp"
+}
 agente_pronto() {
-  [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$AGENTE_PORT_SMOKE/.well-known/agent-card.json")" == "200" ]] \
-    && grep -q 'mcp.descoberta.ok' "$log_agente"
+  grep -q -s -F "[agente] agente.ouvindo a2a=http://localhost:$AGENTE_PORT_SMOKE/" "$log_agente" \
+    && [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$AGENTE_PORT_SMOKE/.well-known/agent-card.json")" == "200" ]] \
+    && grep -q -s 'mcp.descoberta.ok' "$log_agente"
 }
 
 info "npm run start:mcp (MCP_PORT=$MCP_PORT_SMOKE)"
 MCP_PORT="$MCP_PORT_SMOKE" npm run start:mcp >"$log_mcp" 2>&1 &
 pid_mcp=$!
-esperar "servidor-mcp" "$pid_mcp" porta_ocupada "$MCP_PORT_SMOKE"
+esperar "servidor-mcp" "$pid_mcp" mcp_ouvindo
 
 info "npm run start:agente (AGENTE_PORT=$AGENTE_PORT_SMOKE)"
 env -u REQUEST_STATE_SECRET AGENTE_PORT="$AGENTE_PORT_SMOKE" MCP_URL="http://localhost:$MCP_PORT_SMOKE/mcp" \
@@ -128,7 +152,7 @@ if estado != "TASK_STATE_COMPLETED" or "reserva" not in nomes:
     sys.exit(f"[smoke-start] ERRO: esperado TASK_STATE_COMPLETED com artifact reserva; veio {estado} {nomes}")
 print(f"[smoke-start] ok: SendMessage {estado}, artifact reserva")
 EOF
-grep -q '0af7651916cd43dd8448eb211c80319c' "$log_mcp" \
+grep -q -s '0af7651916cd43dd8448eb211c80319c' "$log_mcp" \
   || { erro "trace-id do SendMessage ausente no log do servidor MCP"; exit 1; }
 info "ok: trace-id propagado ate o servidor MCP"
 info "smoke test do caminho npm run start:* passou"

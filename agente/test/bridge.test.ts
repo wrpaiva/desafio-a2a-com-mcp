@@ -262,12 +262,12 @@ describe('Task nova', () => {
 
   it('ErroMcp -> FAILED com mensagem generica sanitizada, sem retry', async () => {
     const { s, chamadas, logs } = servico(() => {
-      throw new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ${SENTINELA}`, -32603);
+      throw new ErroMcp(`Invalid params: ${SENTINELA}`, -32602);
     });
     const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00'), {});
     expect(t.status.state).toBe('TASK_STATE_FAILED');
     expect(textoStatus(t)).toBe('Falha ao processar o pedido no servidor MCP');
-    expect(JSON.stringify(t)).not.toContain('fetch failed');
+    expect(JSON.stringify(t)).not.toContain(SENTINELA);
     expect(chamadas.filter((c) => c.metodo === 'chamarTool')).toHaveLength(1);
     expect(logs.some((l) => l.includes('mcp.falha'))).toBe(true);
   });
@@ -442,6 +442,46 @@ describe('continuacao (MRTR)', () => {
     expect(chamadas.filter((c) => c.metodo === 'retomarTool')).toHaveLength(1);
     expect(logs.join('\n')).not.toContain(SENTINELA);
     expect(logs.join('\n')).toContain('-32602');
+  });
+
+  // Erro JSON-RPC so prova que nada foi reservado se o SDK do servidor o emite ANTES do handler
+  // da tool (CODIGOS_PRE_EXECUCAO em mcp/contrato.ts); o resto e ambiguo.
+  const GENERICA = 'Falha ao processar o pedido no servidor MCP';
+  const DESCONHECIDO = 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao';
+  const casosCodigo: [string, number, string, string][] = [
+    ['-32602 (requestState invalido)', -32602, 'Invalid or expired requestState', GENERICA],
+    ['-32020 (header divergente)', -32020, 'Bad Request: the request headers and body disagree', GENERICA],
+    ['-32021 (capability ausente)', -32021, 'Cannot request input', GENERICA],
+    ['-32601 (metodo inexistente)', -32601, 'Method not found', GENERICA],
+    ['-32603 (erro interno)', -32603, 'Internal error', DESCONHECIDO],
+    ['-32000 (codigo do servidor)', -32000, 'Server error', DESCONHECIDO],
+    ['-32602 pos-handler (resultado invalido)', -32602, 'Invalid tools/call result: x', DESCONHECIDO],
+  ];
+
+  it.each(casosCodigo)('codigo JSON-RPC na chamada inicial: %s', async (_nome, codigo, msg, esperado) => {
+    const { s, chamadas } = servico(() => {
+      throw new ErroMcp(`${msg} ${SENTINELA}`, codigo);
+    });
+    const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00'), {});
+    expect(t.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(t)).toBe(esperado);
+    expect(JSON.stringify(t)).not.toContain(SENTINELA);
+    expect(chamadas.filter((c) => c.metodo === 'chamarTool')).toHaveLength(1);
+  });
+
+  it.each(casosCodigo)('codigo JSON-RPC no retry: %s', async (_nome, codigo, msg, esperado) => {
+    const { s, chamadas, logs } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca']);
+      throw new ErroMcp(`${msg} ${SENTINELA}`, codigo);
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe(esperado);
+    expect(JSON.stringify(r)).not.toContain(SENTINELA);
+    expect(logs.join('\n')).not.toContain(SENTINELA);
+    expect(chamadas.filter((c) => c.metodo === 'retomarTool')).toHaveLength(1);
+    expect(logs.some((l) => l.startsWith(esperado === GENERICA ? 'mcp.falha' : 'mcp.resultado_desconhecido'))).toBe(true);
   });
 
   it('duas Tasks pausadas, retomadas em ordem intercalada, usam cada uma o seu requestState', async () => {

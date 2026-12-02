@@ -1,6 +1,8 @@
 /**
  * Harness e2e caixa-preta: sobe `node servidor-mcp/dist/main.js` como processo filho
  * numa porta efemera livre, com um segredo gerado na hora (nunca gravado em disco),
+ * e so o considera pronto quando o PROPRIO filho loga "ouvindo em" (porta aceitando conexao
+ * nao basta: entre escolher a porta e o bind, outro processo pode pega-la),
  * e fala com ele por `fetch` cru, espelhando o validador (headers derivados do corpo,
  * id novo a cada request, nenhum initialize, nenhuma sessao).
  */
@@ -78,22 +80,53 @@ function novoId(): string | number {
   return contadorId % 2 === 0 ? 1000 + contadorId : randomBytes(6).toString('hex');
 }
 
+/** Tentativas com porta nova quando a porta efemera escolhida foi tomada antes do bind. */
+const TENTATIVAS_PORTA = 3;
+
+/** Falha de subida: o filho saiu antes de logar "ouvindo em". */
+class SaidaPrematura extends Error {
+  constructor(
+    readonly portaEmUso: boolean,
+    stderr: string,
+  ) {
+    super(`servidor-mcp saiu antes de ficar pronto; stderr:\n${stderr}`);
+  }
+}
+
 export class ServidorMcp {
-  readonly porta: number;
+  private portaAtual: number;
   readonly segredo: string;
   private proc: ChildProcess | undefined;
   private saida = '';
   private erro = '';
 
   private constructor(porta: number, segredo: string) {
-    this.porta = porta;
+    this.portaAtual = porta;
     this.segredo = segredo;
   }
 
+  get porta(): number {
+    return this.portaAtual;
+  }
+
   static async iniciar(segredo = novoSegredo(), porta?: number): Promise<ServidorMcp> {
-    const s = new ServidorMcp(porta ?? (await portaLivre()), segredo);
-    await s.subir();
-    return s;
+    // Porta fixada por quem chama: uma tentativa so (EADDRINUSE e erro de quem chamou).
+    if (porta !== undefined) {
+      const s = new ServidorMcp(porta, segredo);
+      await s.subir();
+      return s;
+    }
+    const s = new ServidorMcp(await portaLivre(), segredo);
+    for (let tentativa = 1; ; tentativa += 1) {
+      try {
+        await s.subir();
+        return s;
+      } catch (e) {
+        // Corrida (TOCTOU): a porta efemera foi tomada entre o close e o bind do filho.
+        if (!(e instanceof SaidaPrematura && e.portaEmUso) || tentativa >= TENTATIVAS_PORTA) throw e;
+        s.portaAtual = await portaLivre();
+      }
+    }
   }
 
   get url(): string {
@@ -113,18 +146,32 @@ export class ServidorMcp {
     const env: NodeJS.ProcessEnv = { ...process.env, MCP_PORT: String(this.porta), REQUEST_STATE_SECRET: segredo };
     const proc = spawn(process.execPath, [MAIN], { cwd: RAIZ, env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.proc = proc;
+    // So o stderr DESTA encarnacao decide a prontidao (o acumulado inclui as anteriores).
+    let erroAtual = '';
+    const pronto = `[servidor-mcp] ouvindo em http://localhost:${this.porta}/mcp\n`;
+    const emUso = `porta ${this.porta} ja esta em uso`;
     proc.stdout?.setEncoding('utf8').on('data', (d: string) => (this.saida += d));
-    proc.stderr?.setEncoding('utf8').on('data', (d: string) => (this.erro += d));
-    let saiu = false;
-    proc.once('exit', () => (saiu = true));
-    const limite = Date.now() + 10_000;
-    while (Date.now() < limite) {
-      if (saiu) throw new Error(`servidor-mcp saiu antes de aceitar conexoes; stderr:\n${this.erro}`);
-      if (await aceitaConexao(this.porta)) return;
-      await espera(50);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const limite = setTimeout(() => reject(new Error(`servidor-mcp nao ficou pronto em 10s; stderr:\n${erroAtual}`)), 10_000);
+        proc.stderr?.setEncoding('utf8').on('data', (d: string) => {
+          this.erro += d;
+          erroAtual += d;
+          if (erroAtual.includes(pronto)) {
+            clearTimeout(limite);
+            resolve();
+          }
+        });
+        // 'close' (nao 'exit'): garante que o stderr do filho ja foi todo lido.
+        proc.once('close', () => {
+          clearTimeout(limite);
+          reject(new SaidaPrematura(erroAtual.includes(emUso), erroAtual));
+        });
+      });
+    } catch (e) {
+      await this.parar();
+      throw e;
     }
-    await this.parar();
-    throw new Error(`servidor-mcp nao aceitou conexoes em 10s; stderr:\n${this.erro}`);
   }
 
   async parar(): Promise<void> {

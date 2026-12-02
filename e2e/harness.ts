@@ -2,8 +2,10 @@
  * Harness e2e de SISTEMA (caixa-preta): sobe os DOIS processos reais a partir do dist
  * (`node servidor-mcp/dist/main.js` e `node agente/dist/main.js`) em portas efemeras
  * livres, com um REQUEST_STATE_SECRET aleatorio gerado em memoria (nunca em disco).
- * Captura o stderr dos dois, espera a prontidao (card 200 + descoberta MCP do boot
- * concluida) e reinicia o MCP com o mesmo segredo quando o teste pede.
+ * Captura o stderr dos dois, espera a prontidao (linha "ouvindo" de cada processo, depois
+ * card 200 + descoberta MCP do boot concluida), troca de porta se ela foi tomada entre o
+ * sorteio e o bind (EADDRINUSE, tentativas limitadas) e reinicia o MCP com o mesmo segredo
+ * quando o teste pede.
  *
  * Clientes por `fetch` cru: A2A JSON-RPC (POST /a2a) e MCP (POST /mcp, headers
  * derivados do corpo, `_meta` stateless em todo request, como o validador).
@@ -71,40 +73,109 @@ export async function aguardar(cond: () => boolean | Promise<boolean>, prazoMs: 
   }
 }
 
-/** Um processo node filho com stderr acumulado entre encarnacoes. */
+/** Tentativas de subir um processo trocando de porta quando ela foi tomada (EADDRINUSE). */
+const MAX_TENTATIVAS_PORTA = 3;
+const PRAZO_BOOT_MS = 10_000;
+/**
+ * Saida de boot por porta ocupada: o agente escreve `EADDRINUSE`; o servidor-mcp escreve
+ * `erro ao abrir o servidor HTTP: porta <n> ja esta em uso`.
+ */
+const PORTA_EM_USO = /EADDRINUSE|ja esta em uso/;
+
+export interface OpcoesSubir {
+  /**
+   * Em EADDRINUSE, sorteia outra porta livre e tenta de novo (ate MAX_TENTATIVAS_PORTA).
+   * `portaLivre()` solta a porta antes do filho fazer bind (TOCTOU): outro processo pode
+   * pega-la nesse intervalo. So vale quando ninguem ainda depende da porta atual.
+   */
+  trocarPortaSeOcupada?: boolean;
+  /** Portas que nao podem ser sorteadas na troca (ex.: a do outro processo). */
+  evitar?: () => number[];
+}
+
+/**
+ * Um processo node filho com stderr acumulado entre encarnacoes. Pronto = a linha de
+ * "ouvindo" que o proprio main.ts escreve no stderr depois do `listen` (nao "a porta aceita
+ * conexao", que outro processo na mesma porta tambem satisfaria). Se o filho sai antes
+ * disso, falha na hora com o stderr.
+ */
 class Processo {
   private proc: ChildProcess | undefined;
   stderr = '';
   stdout = '';
+  private portaAtual: number;
 
   constructor(
     private readonly rotulo: string,
     private readonly main: string,
-    readonly porta: number,
-    private readonly env: () => NodeJS.ProcessEnv,
-  ) {}
+    porta: number,
+    /** Linha de prontidao no stderr desta encarnacao. */
+    private readonly pronto: RegExp,
+    private readonly env: (porta: number) => NodeJS.ProcessEnv,
+  ) {
+    this.portaAtual = porta;
+  }
+
+  get porta(): number {
+    return this.portaAtual;
+  }
 
   get vivo(): boolean {
     return this.proc !== undefined && this.proc.exitCode === null && this.proc.signalCode === null;
   }
 
-  async subir(): Promise<void> {
+  async subir(opcoes: OpcoesSubir = {}): Promise<void> {
+    for (let tentativa = 1; ; tentativa++) {
+      const resultado = await this.subirUmaVez();
+      if (resultado === 'ok') return;
+      if (!opcoes.trocarPortaSeOcupada || tentativa >= MAX_TENTATIVAS_PORTA) {
+        throw new Error(`${this.rotulo}: porta ${this.portaAtual} em uso (EADDRINUSE) apos ${tentativa} tentativa(s); stderr:\n${this.stderr}`);
+      }
+      const evitar = opcoes.evitar?.() ?? [];
+      let nova = await portaLivre();
+      while (nova === this.portaAtual || evitar.includes(nova)) nova = await portaLivre();
+      this.portaAtual = nova;
+    }
+  }
+
+  /** 'ok' quando a linha de prontidao aparece; 'em-uso' se saiu por EADDRINUSE; senao lanca. */
+  private subirUmaVez(): Promise<'ok' | 'em-uso'> {
+    const inicioStderr = this.stderr.length;
+    const desta = (): string => this.stderr.slice(inicioStderr);
     const proc = spawn(process.execPath, [this.main], {
       cwd: RAIZ,
-      env: { ...process.env, ...this.env() },
+      env: { ...process.env, ...this.env(this.portaAtual) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.proc = proc;
-    proc.stdout?.setEncoding('utf8').on('data', (d: string) => (this.stdout += d));
-    proc.stderr?.setEncoding('utf8').on('data', (d: string) => (this.stderr += d));
-    await aguardar(
-      async () => {
-        if (proc.exitCode !== null) throw new Error(`${this.rotulo} saiu no boot; stderr:\n${this.stderr}`);
-        return aceitaConexao(this.porta);
-      },
-      10_000,
-      () => `${this.rotulo} nao aceitou conexoes; stderr:\n${this.stderr}`,
-    );
+    return new Promise((resolve, reject) => {
+      let decidido = false;
+      const decidir = (acao: () => void): void => {
+        if (decidido) return;
+        decidido = true;
+        clearTimeout(prazo);
+        acao();
+      };
+      const prazo = setTimeout(() => {
+        decidir(() => {
+          proc.kill('SIGKILL');
+          reject(new Error(`timeout (${PRAZO_BOOT_MS} ms): ${this.rotulo} nao escreveu a linha de prontidao ${String(this.pronto)}; stderr:\n${desta()}`));
+        });
+      }, PRAZO_BOOT_MS);
+      proc.stdout?.setEncoding('utf8').on('data', (d: string) => (this.stdout += d));
+      proc.stderr?.setEncoding('utf8').on('data', (d: string) => {
+        this.stderr += d;
+        if (this.pronto.test(desta())) decidir(() => resolve('ok'));
+      });
+      proc.once('error', (erro) => decidir(() => reject(erro)));
+      // 'close' (e nao 'exit'): o stderr ja foi todo lido quando ele dispara.
+      proc.once('close', (codigo, sinal) => {
+        decidir(() => {
+          if (PORTA_EM_USO.test(desta())) resolve('em-uso');
+          else reject(new Error(`${this.rotulo} saiu no boot (codigo=${String(codigo)} sinal=${String(sinal)}); stderr:\n${desta()}`));
+        });
+      });
+    });
   }
 
   async parar(): Promise<void> {
@@ -172,22 +243,24 @@ export class Sistema {
     while (portaAgente === portaMcp) portaAgente = await portaLivre();
     // Segredo so em memoria; o mesmo valor vale para todo restart do MCP.
     const segredo = novoSegredo();
-    const mcp = new Processo('servidor-mcp', MAIN_MCP, portaMcp, () => ({
-      MCP_PORT: String(portaMcp),
+    const mcp = new Processo('servidor-mcp', MAIN_MCP, portaMcp, /^\[servidor-mcp\] ouvindo em /m, (porta) => ({
+      MCP_PORT: String(porta),
       REQUEST_STATE_SECRET: segredo,
     }));
-    const agente = new Processo('agente', MAIN_AGENTE, portaAgente, () => ({
-      AGENTE_PORT: String(portaAgente),
-      MCP_URL: `http://127.0.0.1:${portaMcp}/mcp`,
-      AGENTE_URL_PUBLICA: `http://127.0.0.1:${portaAgente}/a2a`,
+    // MCP_URL lido na hora do spawn: acompanha uma troca de porta do MCP no boot.
+    const agente = new Processo('agente', MAIN_AGENTE, portaAgente, /^\[agente\] agente\.ouvindo /m, (porta) => ({
+      AGENTE_PORT: String(porta),
+      MCP_URL: `http://127.0.0.1:${mcp.porta}/mcp`,
+      AGENTE_URL_PUBLICA: `http://127.0.0.1:${porta}/a2a`,
     }));
     const s = new Sistema(mcp, agente);
     try {
       if (opcoes.agenteAntes) {
-        await agente.subir();
+        // O MCP_URL do agente ja aponta para portaMcp: o MCP nao pode trocar de porta depois.
+        await agente.subir({ trocarPortaSeOcupada: true, evitar: () => [mcp.porta] });
       } else {
-        await mcp.subir();
-        await agente.subir();
+        await mcp.subir({ trocarPortaSeOcupada: true, evitar: () => [agente.porta] });
+        await agente.subir({ trocarPortaSeOcupada: true, evitar: () => [mcp.porta] });
         await s.aguardarPronto();
       }
     } catch (erro) {
@@ -227,6 +300,7 @@ export class Sistema {
     );
   }
 
+  /** Sem troca de porta: o MCP_URL do agente (ja no ar) fixou a porta do MCP. */
   subirMcp(): Promise<void> {
     return this.mcp.subir();
   }

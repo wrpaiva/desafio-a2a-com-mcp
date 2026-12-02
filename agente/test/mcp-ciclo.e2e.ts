@@ -3,16 +3,15 @@
  * numa porta efemera, com segredo gerado na hora (so no ambiente do filho, nunca em disco).
  * Roda em `npm run test:e2e` (projeto agente-e2e), que faz o build antes.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { criarClienteMcp } from '../src/mcp/cliente.js';
 import type { ClienteMcp, ResultadoTool } from '../src/mcp/contrato.js';
+import { pararProcesso, subirProcesso } from './apoio/processo.js';
 
-const RAIZ = fileURLToPath(new URL('../../', import.meta.url));
 const MAIN = fileURLToPath(new URL('../../servidor-mcp/dist/main.js', import.meta.url));
 const TEM_BUILD = existsSync(MAIN);
 if (!TEM_BUILD) {
@@ -20,30 +19,6 @@ if (!TEM_BUILD) {
 }
 
 const h = (hora: string) => `2026-11-03T${hora}:00-03:00`;
-const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function portaLivre(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const porta = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(porta));
-    });
-  });
-}
-
-function aceita(porta: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const sock = createConnection({ host: '127.0.0.1', port: porta });
-    sock.once('connect', () => {
-      sock.destroy();
-      resolve(true);
-    });
-    sock.once('error', () => resolve(false));
-  });
-}
 
 interface Servidor {
   proc: ChildProcess;
@@ -51,29 +26,19 @@ interface Servidor {
   stderr: () => string;
 }
 
+/** Pronto = a linha `ouvindo` do proprio filho nesta porta (ver apoio/processo.ts). */
 async function subirServidor(): Promise<Servidor> {
-  const porta = await portaLivre();
-  const env = { ...process.env, MCP_PORT: String(porta), REQUEST_STATE_SECRET: randomBytes(32).toString('hex') };
-  const proc = spawn(process.execPath, [MAIN], { cwd: RAIZ, env, stdio: ['ignore', 'ignore', 'pipe'] });
-  let erro = '';
-  proc.stderr?.setEncoding('utf8').on('data', (d: string) => (erro += d));
-  const limite = Date.now() + 10_000;
-  while (Date.now() < limite) {
-    if (proc.exitCode !== null) throw new Error(`servidor-mcp saiu no boot:\n${erro}`);
-    if (await aceita(porta)) return { proc, url: new URL(`http://127.0.0.1:${porta}/mcp`), stderr: () => erro };
-    await espera(50);
-  }
-  proc.kill('SIGKILL');
-  throw new Error(`servidor-mcp nao subiu em 10s:\n${erro}`);
+  const segredo = randomBytes(32).toString('hex');
+  const p = await subirProcesso({
+    main: MAIN,
+    env: (porta) => ({ ...process.env, MCP_PORT: String(porta), REQUEST_STATE_SECRET: segredo }),
+    pronto: (porta) => `[servidor-mcp] ouvindo em http://localhost:${porta}/`,
+  });
+  return { proc: p.proc, url: new URL(`http://127.0.0.1:${p.porta}/mcp`), stderr: p.saida };
 }
 
 async function pararServidor(s: Servidor): Promise<void> {
-  if (s.proc.exitCode !== null || s.proc.signalCode !== null) return;
-  const fim = new Promise<void>((r) => s.proc.once('exit', () => r()));
-  s.proc.kill('SIGTERM');
-  const t = setTimeout(() => s.proc.kill('SIGKILL'), 3000);
-  await fim;
-  clearTimeout(t);
+  await pararProcesso({ proc: s.proc, porta: Number(s.url.port), saida: s.stderr });
 }
 
 function linhasMcp(stderr: string): string[] {

@@ -27,8 +27,12 @@ export function lerInstante(texto: string): number | undefined {
   const segundo = Number(s);
   if (mes < 1 || mes > 12 || dia < 1 || hora > 23 || minuto > 59 || segundo > 59) return undefined;
   const ms = Math.floor(Number(`0.${frac}`) * 1000);
-  const local = Date.UTC(ano, mes - 1, dia, hora, minuto, segundo, ms);
-  if (new Date(local).getUTCDate() !== dia) return undefined; // ex.: 30 de fevereiro
+  // Nao usa Date.UTC: ele mapeia anos 0-99 para 1900-1999 (0026 viraria 1926).
+  const data = new Date(0);
+  data.setUTCFullYear(ano, mes - 1, dia);
+  data.setUTCHours(hora, minuto, segundo, ms);
+  if (data.getUTCDate() !== dia) return undefined; // ex.: 30 de fevereiro
+  const local = data.getTime();
 
   let offsetMs = 0;
   if (off !== 'Z') {

@@ -7,7 +7,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { criarClienteMcp, provaDeNaoEnvio } from '../src/mcp/cliente.js';
-import { ErroMcp, type ClienteMcp } from '../src/mcp/contrato.js';
+import { CODIGOS_PRE_EXECUCAO, ErroMcp, recusadoAntesDaExecucao, type ClienteMcp } from '../src/mcp/contrato.js';
 
 type Json = Record<string, any>;
 
@@ -313,6 +313,28 @@ describe('resultado completo e erros', () => {
     expect((erro as ErroMcp).codigo).toBe(-32603);
     expect((erro as ErroMcp).naoEnviado).toBe(false);
   });
+  it.each([
+    [-32602, 'Invalid or expired requestState', true],
+    [-32602, 'Tool reservar_sala not found', true],
+    [-32020, 'Bad Request: the request headers and body disagree', true],
+    [-32021, 'Cannot request input', true],
+    [-32602, 'Invalid tools/call result: content: Required', false],
+    [-32603, 'Internal error', false],
+    [-32000, 'Server error', false],
+    [-32099, 'codigo da aplicacao', false],
+  ] as const)('erro JSON-RPC %i (%s) pelo fio: recusado antes da tool = %s', async (code, message, esperado) => {
+    falso.rotas['tools/call'] = () => ({ error: { code, message } });
+    const erro = await cliente.chamarTool('reservar_sala', ARGS).catch((e: unknown) => e);
+    expect((erro as ErroMcp).codigo).toBe(code);
+    expect(recusadoAntesDaExecucao(erro)).toBe(esperado);
+  });
+
+  it('recusadoAntesDaExecucao: conjunto fechado; sem codigo ou fora de ErroMcp e false', () => {
+    expect([...CODIGOS_PRE_EXECUCAO].sort((a, b) => a - b)).toEqual([-32700, -32602, -32601, -32600, -32022, -32021, -32020]);
+    expect(recusadoAntesDaExecucao(new ErroMcp('x', undefined, true))).toBe(false);
+    expect(recusadoAntesDaExecucao(Object.assign(new Error('x'), { codigo: -32602 }))).toBe(false);
+  });
+
   it('resposta malformada e ambigua (o servidor pode ter processado)', async () => {
     falso.rotas['tools/call'] = () => ({ result: { isError: 'sim', content: [] } });
     const erro = await cliente.chamarTool('reservar_sala', ARGS).catch((e: unknown) => e);

@@ -37,7 +37,7 @@
  * - A resposta e sempre um DTO novo montado no retorno (snapshot).
  */
 import { lerTraceparent, logAgente, novoTraceparent, type FuncaoLog } from '../observability/traceparent.js';
-import { ErroMcp, type ClienteMcp } from '../mcp/contrato.js';
+import { ErroMcp, recusadoAntesDaExecucao, type ClienteMcp } from '../mcp/contrato.js';
 import { interpretarMensagem, textoDasPartes } from '../parser/pedido.js';
 import {
   CODIGOS_A2A,
@@ -144,11 +144,12 @@ export function criarServicoAgente(opcoes: OpcoesServicoAgente): ServicoAgente {
       const resultado = await deps.clienteMcp.chamarTool(TOOL_RESERVA, argumentos, ctxMcp(reg));
       aplicarResultado(reg, resultado, { toolName: TOOL_RESERVA, argumentos }, 'reserva', deps);
     } catch (erro) {
-      if (erro instanceof ErroMcp && (erro.codigo !== undefined || erro.naoEnviado)) {
-        // Recusado pelo servidor ou comprovadamente nao enviado (inclui `definitivo`): nada foi reservado.
+      if (recusadoAntesDaExecucao(erro) || (erro instanceof ErroMcp && erro.naoEnviado)) {
+        // Recusado pelo servidor antes da tool (CODIGOS_PRE_EXECUCAO) ou comprovadamente nao
+        // enviado (inclui `definitivo`): nada foi reservado.
         falharPorErro(reg, erro, deps);
       } else {
-        // Ambiguo: a reserva pode existir (mesma regra da continuacao).
+        // Ambiguo (inclui -32603 e codigos do servidor): a reserva pode existir (mesma regra da continuacao).
         falharPorErro(reg, erro, deps, undefined, MENSAGENS.resultadoDesconhecido, 'mcp.resultado_desconhecido');
       }
     }

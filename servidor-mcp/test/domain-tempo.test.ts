@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { criarServicoSalas } from '../src/domain/index.js';
 import { lerInstante } from '../src/domain/tempo.js';
 
 describe('lerInstante', () => {
@@ -24,5 +25,50 @@ describe('lerInstante', () => {
     ' 2026-11-03T09:00:00-03:00',
   ])('rejeita %j', (texto) => {
     expect(lerInstante(texto)).toBeUndefined();
+  });
+
+  // Date.UTC mapeia anos 0-99 para 1900-1999; o parser nao pode herdar esse atalho.
+  describe('anos 0000-0099 (calendario gregoriano proleptico)', () => {
+    /** Instante esperado montado sem Date.UTC (que reinterpreta anos de 2 digitos). */
+    const utc = (ano: number, mes: number, dia: number, hora = 0, minuto = 0): number => {
+      const d = new Date(0);
+      d.setUTCFullYear(ano, mes - 1, dia);
+      d.setUTCHours(hora, minuto, 0, 0);
+      return d.getTime();
+    };
+
+    it('0026 e 1926 sao instantes diferentes', () => {
+      const a = lerInstante('0026-11-03T09:00:00-03:00');
+      const b = lerInstante('1926-11-03T09:00:00-03:00');
+      expect(a).toBe(utc(26, 11, 3, 12));
+      expect(b).toBe(utc(1926, 11, 3, 12));
+      expect(a).not.toBe(b);
+    });
+
+    it('0000-02-29 e valido (ano 0 e bissexto)', () => {
+      expect(lerInstante('0000-02-29T12:00:00Z')).toBe(utc(0, 2, 29, 12));
+    });
+
+    it('0001-02-29 e invalido', () => {
+      expect(lerInstante('0001-02-29T12:00:00Z')).toBeUndefined();
+    });
+
+    it('0099-12-31T23:59 faz o round-trip', () => {
+      const t = lerInstante('0099-12-31T23:59:00Z');
+      expect(t).toBe(utc(99, 12, 31, 23, 59));
+      expect(new Date(t ?? Number.NaN).toISOString()).toBe('0099-12-31T23:59:00.000Z');
+    });
+
+    it('data de 2026 nao muda', () => {
+      expect(lerInstante('2026-11-03T09:00:00.5-03:00')).toBe(Date.UTC(2026, 10, 3, 12, 0, 0, 500));
+    });
+
+    it('reserva em 0026 nao gera conflito falso em 1926', () => {
+      const servico = criarServicoSalas();
+      const r = servico.reservar({ sala: 'sala-aquario', inicio: '0026-11-03T09:00-03:00', fim: '0026-11-03T10:00-03:00', responsavel: 'Doc' });
+      expect(r.tipo).toBe('criada');
+      const d = servico.consultarDisponibilidade({ sala: 'sala-aquario', inicio: '1926-11-03T09:00-03:00', fim: '1926-11-03T10:00-03:00' });
+      expect(d).toEqual({ livre: true, conflitos: [] });
+    });
   });
 });

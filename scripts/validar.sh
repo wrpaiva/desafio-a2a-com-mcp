@@ -47,12 +47,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Validacao antes de qualquer aritmetica: `(( 08 ))` e erro de base octal no bash, por isso
+# o regex vem primeiro e o valor e lido em base 10 (`10#`). Zero a esquerda e rejeitado
+# (o validador e o node receberiam formas diferentes da mesma porta).
 for porta_var in MCP_PORT AGENTE_PORT; do
   valor="${!porta_var}"
-  if ! [[ "$valor" =~ ^[0-9]+$ ]] || (( valor < 1 || valor > 65535 )); then
-    erro "$porta_var invalida: $valor"; exit 2
+  if ! [[ "$valor" =~ ^[0-9]+$ ]]; then
+    erro "$porta_var invalida: '$valor' (esperado um numero entre 1 e 65535)"; exit 2
+  fi
+  if (( ${#valor} > 5 || 10#$valor < 1 || 10#$valor > 65535 )); then
+    erro "$porta_var invalida: $valor (fora de 1..65535)"; exit 2
+  fi
+  if [[ "$valor" != "$((10#$valor))" ]]; then
+    erro "$porta_var invalida: $valor (sem zeros a esquerda; use $((10#$valor)))"; exit 2
   fi
 done
+if ! [[ "$PRONTIDAO_TIMEOUT_S" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  erro "PRONTIDAO_TIMEOUT_S invalido: '$PRONTIDAO_TIMEOUT_S' (esperado segundos, 1..9999)"; exit 2
+fi
 if [[ "$MCP_PORT" == "$AGENTE_PORT" ]]; then
   erro "MCP_PORT e AGENTE_PORT nao podem ser iguais"; exit 2
 fi
@@ -77,7 +89,18 @@ else
 fi
 unset REQUEST_STATE_SECRET
 
-# --- portas livres ---
+# --- build ---
+if (( fazer_build )); then
+  info "npm run build"
+  npm run build >/dev/null
+fi
+for arquivo in servidor-mcp/dist/main.js agente/dist/main.js; do
+  [[ -f "$arquivo" ]] || { erro "$arquivo ausente; rode npm run build (ou omita --sem-build)"; exit 2; }
+done
+
+# --- portas livres (depois do build, logo antes de subir: o build pode levar segundos) ---
+# Checagem so para uma mensagem clara; a garantia real e a prontidao abaixo, que espera a
+# linha "ouvindo" do PROPRIO processo (se outro tomar a porta antes, ele sai com EADDRINUSE).
 porta_ocupada() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
@@ -86,15 +109,6 @@ for porta in "$MCP_PORT" "$AGENTE_PORT"; do
     erro "porta $porta ocupada; encerre o processo (ex.: ss -ltnp | grep :$porta) ou use MCP_PORT/AGENTE_PORT"
     exit 2
   fi
-done
-
-# --- build ---
-if (( fazer_build )); then
-  info "npm run build"
-  npm run build >/dev/null
-fi
-for arquivo in servidor-mcp/dist/main.js agente/dist/main.js; do
-  [[ -f "$arquivo" ]] || { erro "$arquivo ausente; rode npm run build (ou omita --sem-build)"; exit 2; }
 done
 
 # --- logs ---
@@ -173,6 +187,12 @@ esperar() {
     sleep 0.2
   done
 }
+mcp_ouvindo() {
+  grep -q -s -F "[servidor-mcp] ouvindo em http://localhost:$MCP_PORT/" "$log_mcp"
+}
+agente_ouvindo() {
+  grep -q -s -F "[agente] agente.ouvindo a2a=http://localhost:$AGENTE_PORT/" "$log_agente"
+}
 card_ok() {
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$AGENTE_PORT/.well-known/agent-card.json")" == "200" ]]
 }
@@ -180,10 +200,10 @@ descoberta_ok() {
   grep -q 'mcp.descoberta.ok' "$log_agente"
 }
 agente_pronto() {
-  card_ok && descoberta_ok
+  agente_ouvindo && card_ok && descoberta_ok
 }
 
-if ! esperar "servidor-mcp" "$pid_mcp" porta_ocupada "$MCP_PORT"; then
+if ! esperar "servidor-mcp" "$pid_mcp" mcp_ouvindo; then
   cat "$log_mcp" >&2
   exit 1
 fi
@@ -194,7 +214,7 @@ env -u REQUEST_STATE_SECRET AGENTE_PORT="$AGENTE_PORT" MCP_URL="http://localhost
   >"$dir_logs/agente.stdout.log" 2>"$log_agente" &
 pid_agente=$!
 
-if ! esperar "agente (card 200 + descoberta MCP)" "$pid_agente" agente_pronto; then
+if ! esperar "agente (log ouvindo + card 200 + descoberta MCP)" "$pid_agente" agente_pronto; then
   cat "$log_agente" >&2
   exit 1
 fi
