@@ -6,12 +6,9 @@
  * Validacao de _meta, headers espelhados, capabilities, tool/resource desconhecido
  * e requestState adulterado/expirado ficam a cargo do SDK (ver README, "Decisoes tecnicas").
  */
-import {
-  createMcpHandler,
-  McpServer,
-  type McpHttpHandler,
-} from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, type McpHttpHandler } from '@modelcontextprotocol/server';
 import type { ServicoSalas } from './domain/contrato.js';
+import { escreverNoStderr, textoSeguroParaLog, type Escritor } from './protocol/log.js';
 import type { CodecRequestState } from './protocol/request-state.js';
 import { registrarPolitica } from './resources/politica.js';
 import { registrarTools } from './tools/index.js';
@@ -26,8 +23,11 @@ export interface DependenciasServidor {
   readonly onerror?: (erro: Error) => void;
 }
 
-const erroNoStderr = (prefixo: string) => (erro: Error) => {
-  process.stderr.write(`[servidor-mcp] ${prefixo} ${erro.message}\n`);
+// onerror padrao (exportado para teste). A mensagem do SDK pode citar valores do cliente
+// (o -32020 repete o `method` do corpo): sem a limpeza, um `\n` ali forjaria uma linha
+// `[mcp] ...` inteira. Ver textoSeguroParaLog em protocol/log.ts.
+export const erroNoStderr = (prefixo: string, escrever: Escritor = escreverNoStderr) => (erro: Error) => {
+  escrever(`[servidor-mcp] ${prefixo} ${textoSeguroParaLog(erro.message)}`);
 };
 
 /** Cria uma instancia nova de McpServer com as tools e o resource registrados. */

@@ -73,11 +73,11 @@ export async function pedirEscolha(
 }
 
 /** Emite (de novo) o input_required a partir de um estado; o prazo da pausa nao recomeca. */
-export async function pedirDeNovo(
-  codec: CodecEstado,
-  ctx: ServerContext,
-  estado: EstadoEscolhaSala,
-): Promise<InputRequiredResult> {
+export async function pedirDeNovo(codec: CodecEstado, ctx: ServerContext, selado: EstadoEscolhaSala): Promise<InputRequiredResult> {
+  // Estado selado antes do prazo absoluto (sem `prazo`): fixa o prazo agora, na primeira
+  // reemissao. Sem isso cada nova pergunta mintaria com TTL cheio de novo, e a pausa de um
+  // estado antigo nunca acabaria enquanto o cliente continuasse respondendo.
+  const estado: EstadoEscolhaSala = { ...selado, prazo: selado.prazo ?? codec.novoPrazo() };
   return inputRequired({
     inputRequests: {
       [estado.chave]: inputRequired.elicit({

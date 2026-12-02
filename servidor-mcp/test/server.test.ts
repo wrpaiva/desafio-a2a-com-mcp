@@ -1,5 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { formatarLinhaRequest } from '../src/protocol/log.js';
+import { randomBytes } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { criarServidorHttp } from '../src/protocol/http.js';
+import { formatarLinhaRequest, LIMITE_MENSAGEM_LOG, LIMITE_VALOR_LOG, textoSeguroParaLog } from '../src/protocol/log.js';
+import { criarCodecRequestState } from '../src/protocol/request-state.js';
+import { criarHandlerMcp, erroNoStderr } from '../src/server.js';
 import { chamarMcp, chamarTool, POLITICA, servicoFalso, subirServidor, type ServidorDeTeste } from './server-helpers.js';
 
 let servidor: ServidorDeTeste | undefined;
@@ -172,5 +177,121 @@ describe('log de requests no stderr', () => {
     });
     expect(linha).not.toContain('Segredo');
     expect(linha).not.toContain('ESTADO');
+  });
+});
+
+describe('log: valores e mensagens do cliente nao forjam linhas', () => {
+  const FORJADO = '00-feedfeedfeedfeedfeedfeedfeedfeed-00f067aa0ba902b7-01';
+  const INJECAO = `tools/list\n[mcp] method=tools/call id="x" name=reservar_sala traceparent=${FORJADO}`;
+
+  it('textoSeguroParaLog: \\r, \\n, C1, bidi e invisiveis viram ?, numa linha so', () => {
+    const t = textoSeguroParaLog(`a\r\nb${INJECAO}`);
+    expect(t).not.toMatch(/[\r\n]/);
+    expect(t).toBe(`a??btools/list?[mcp] method=tools/call id="x" name=reservar_sala traceparent=${FORJADO}`);
+    expect(textoSeguroParaLog('a\u0085b\u009bc‮d⁦e​f﻿g h i\u007fj')).toBe('a?b?c?d?e?f?g?h?i?j');
+    // espacos unicode comuns nao quebram linha: ficam como estao
+    expect(textoSeguroParaLog('a b　c')).toBe('a b　c');
+  });
+
+  it('textoSeguroParaLog: corta no limite e marca com ...', () => {
+    expect(textoSeguroParaLog('x'.repeat(LIMITE_MENSAGEM_LOG))).toBe('x'.repeat(LIMITE_MENSAGEM_LOG));
+    expect(textoSeguroParaLog('x'.repeat(3 * 1024 * 1024))).toBe(`${'x'.repeat(LIMITE_MENSAGEM_LOG)}...`);
+    expect(textoSeguroParaLog('abcdef', 3)).toBe('abc...');
+    // nao parte um par substituto
+    expect(textoSeguroParaLog('ab\u{1f600}cd', 3)).toBe('ab...');
+  });
+
+  it('erroNoStderr (onerror padrao) limpa a mensagem', () => {
+    const linhas: string[] = [];
+    erroNoStderr('[onerror]', (l) => linhas.push(l))(new Error(`Header mismatch: ${INJECAO}`));
+    expect(linhas).toEqual([
+      `[servidor-mcp] [onerror] Header mismatch: tools/list?[mcp] method=tools/call id="x" name=reservar_sala traceparent=${FORJADO}`,
+    ]);
+  });
+
+  it('pelo handler real com o onerror padrao: -32020 com \\n no method do corpo nao forja linha no stderr', async () => {
+    const saida: string[] = [];
+    const espiao = vi.spyOn(process.stderr, 'write').mockImplementation((t: string | Uint8Array) => {
+      saida.push(typeof t === 'string' ? t : Buffer.from(t).toString('utf8'));
+      return true;
+    });
+    const handler = criarHandlerMcp({ servico: servicoFalso(), codec: criarCodecRequestState(new Uint8Array(randomBytes(32))) });
+    const http = criarServidorHttp({ handler });
+    try {
+      await new Promise<void>((ok) => http.listen(0, '127.0.0.1', ok));
+      const { port } = http.address() as AddressInfo;
+      const r = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2026-07-28',
+          'Mcp-Method': 'tools/list',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: INJECAO,
+          params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
+        }),
+      });
+      expect(((await r.json()) as { error: { code: number } }).error.code).toBe(-32020);
+    } finally {
+      espiao.mockRestore();
+      await handler.close();
+      http.closeAllConnections();
+      await new Promise<void>((ok) => http.close(() => ok()));
+    }
+    const linhas = saida.join('').split('\n').filter((l) => l !== '');
+    // a linha do request e a do onerror, e nenhuma comeca com o `[mcp]` forjado
+    expect(linhas.filter((l) => l.startsWith('[mcp] '))).toHaveLength(1);
+    expect(linhas.some((l) => l.includes(FORJADO) && l.startsWith('[servidor-mcp] [onerror]'))).toBe(true);
+    expect(linhas.filter((l) => l.startsWith('[mcp] ') && l.includes(`traceparent=${FORJADO}`))).toHaveLength(0);
+  });
+});
+
+describe('log: C1, bidi, espacos unicode e tamanho', () => {
+  it('NBSP e U+3000 no method, name e traceparent saem escapados entre aspas (um token so)', () => {
+    const linha = formatarLinhaRequest(
+      { id: 1, method: 'tools/list x', params: { _meta: { traceparent: '00-a　b' } } },
+      'reservar_sala traceparent=00-feed',
+    );
+    expect(linha).toBe(
+      '[mcp] method="tools/list\\u00a0x" id=1 name="reservar_sala\\u00a0traceparent\\u003d00-feed" traceparent="00-a\\u3000b"',
+    );
+    expect(linha.split(/\s/)).toHaveLength(5);
+  });
+
+  it('NBSP e U+3000 no id saem escapados', () => {
+    expect(formatarLinhaRequest({ id: 'a b　c', method: 'x' })).toBe('[mcp] method=x id="a\\u00a0b\\u3000c" traceparent=-');
+    expect(formatarLinhaRequest({ id: { k: 'a b' }, method: 'x' })).toBe('[mcp] method=x id={"k":"a\\u00a0b"} traceparent=-');
+  });
+
+  it('tab, U+2028, C1 e bidi viram ? (em method, name, traceparent e id)', () => {
+    expect(formatarLinhaRequest({ id: 'a\tb c\u0085d‮e', method: 'm\tn o', params: { _meta: { traceparent: 't u‏v' } } }, 'n⁦o﻿p')).toBe(
+      '[mcp] method=m?n?o id="a\\tb?c?d?e" name=n?o?p traceparent=t?u?v',
+    );
+  });
+
+  it('cada valor tem teto de tamanho (3 MB de method nao viram 3 MB de linha)', () => {
+    const grande = 'a'.repeat(3 * 1024 * 1024);
+    const linha = formatarLinhaRequest({ id: grande, method: grande, params: { _meta: { traceparent: grande } } }, grande);
+    const corte = `${'a'.repeat(LIMITE_VALOR_LOG)}...`;
+    expect(linha).toBe(`[mcp] method=${corte} id=${`"${'a'.repeat(LIMITE_VALOR_LOG - 1)}...`} name=${corte} traceparent=${corte}`);
+    expect(formatarLinhaRequest({ id: 1, method: 'a'.repeat(LIMITE_VALOR_LOG) })).toBe(`[mcp] method=${'a'.repeat(LIMITE_VALOR_LOG)} id=1 traceparent=-`);
+    // corte em valor que vai entre aspas: o texto cortado e codificado uma vez so
+    expect(formatarLinhaRequest({ id: 1, method: `a ${'b'.repeat(LIMITE_VALOR_LOG)}` })).toBe(
+      `[mcp] method="a\\u0020${'b'.repeat(LIMITE_VALOR_LOG - 2)}..." id=1 traceparent=-`,
+    );
+  });
+
+  it('valores comuns continuam byte a byte iguais', () => {
+    const tp = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    expect(formatarLinhaRequest({ id: 'server-discover-probe-1', method: 'server/discover' })).toBe(
+      '[mcp] method=server/discover id="server-discover-probe-1" traceparent=-',
+    );
+    expect(formatarLinhaRequest({ id: 'd97a87d4d09d', method: 'tools/call', params: { _meta: { traceparent: tp } } }, 'reservar_sala')).toBe(
+      `[mcp] method=tools/call id="d97a87d4d09d" name=reservar_sala traceparent=${tp}`,
+    );
   });
 });

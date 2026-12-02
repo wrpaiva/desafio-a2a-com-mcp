@@ -39,12 +39,29 @@ describe('lerInstante', () => {
       expect(lerInstante('2026-11-03T09:00:00.05-03:00')).toBe(base + 50);
     });
 
-    it.each(['2026-11-03T09:00:00.0005-03:00', '2026-11-03T09:00:00.1234-03:00', '2026-11-03T09:00:00.000000001Z'])(
-      'rejeita fracao abaixo do ms %j (nao trunca)',
-      (texto) => {
-        expect(lerInstante(texto)).toBeUndefined();
-      },
-    );
+    it('fracao abaixo do ms: piso por padrao (baixo), teto com cima', () => {
+      expect(lerInstante('2026-11-03T09:00:00.0005-03:00')).toBe(base);
+      expect(lerInstante('2026-11-03T09:00:00.0005-03:00', 'baixo')).toBe(base);
+      expect(lerInstante('2026-11-03T09:00:00.0005-03:00', 'cima')).toBe(base + 1);
+      expect(lerInstante('2026-11-03T09:00:00.1234-03:00', 'baixo')).toBe(base + 123);
+      expect(lerInstante('2026-11-03T09:00:00.1234-03:00', 'cima')).toBe(base + 124);
+      expect(lerInstante('2026-11-03T09:00:00.999999999-03:00', 'cima')).toBe(base + 1000);
+      expect(lerInstante('2026-11-03T09:00:00.000000001Z', 'cima')).toBe(Date.UTC(2026, 10, 3, 9, 0, 0, 1));
+    });
+
+    it('zeros alem do ms sao exatos nos dois sentidos', () => {
+      for (const sentido of ['baixo', 'cima'] as const) {
+        expect(lerInstante('2026-11-03T09:00:00.123000-03:00', sentido)).toBe(base + 123);
+        expect(lerInstante('2026-11-03T09:00:00.000000000-03:00', sentido)).toBe(base);
+        expect(lerInstante('2026-11-03T09:00:00.123-03:00', sentido)).toBe(base + 123);
+        expect(lerInstante('2026-11-03T09:00:00-03:00', sentido)).toBe(base);
+      }
+    });
+
+    it('teto que passa da meia-noite vira o dia seguinte (nao e data invalida)', () => {
+      expect(lerInstante('2026-11-03T23:59:59.9995Z', 'cima')).toBe(Date.UTC(2026, 10, 4, 0, 0, 0));
+      expect(lerInstante('2026-12-31T23:59:59.9999Z', 'cima')).toBe(Date.UTC(2027, 0, 1, 0, 0, 0));
+    });
   });
 
   // Date.UTC mapeia anos 0-99 para 1900-1999; o parser nao pode herdar esse atalho.

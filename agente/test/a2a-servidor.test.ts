@@ -298,10 +298,23 @@ describe('limites de tamanho da mensagem (memoria do agente)', () => {
     const message = {
       ...msgValida,
       messageId: 'm'.repeat(LIMITE_ID),
+      taskId: 't'.repeat(LIMITE_ID),
+      contextId: 'c'.repeat(LIMITE_ID),
       parts: [{ text: 'x'.repeat(LIMITE_TEXTO_MENSAGEM) }],
     };
     await rpc(enviar(message));
     expect(servico.envios).toHaveLength(1);
+    expect(servico.envios[0]?.params.message).toMatchObject({ taskId: message.taskId, contextId: message.contextId });
+  });
+
+  it('exatamente LIMITE_PARTES partes (texto somando o limite) passa', async () => {
+    const porParte = LIMITE_TEXTO_MENSAGEM / LIMITE_PARTES;
+    const parts = Array.from({ length: LIMITE_PARTES }, () => ({ text: 'x'.repeat(porParte) }));
+    const corpo = enviar({ ...msgValida, parts });
+    expect(Buffer.byteLength(JSON.stringify(corpo))).toBeLessThan(4096);
+    await rpc(corpo);
+    expect(servico.envios).toHaveLength(1);
+    expect(servico.envios[0]?.params.message.parts).toHaveLength(LIMITE_PARTES);
   });
 
   it('limite padrao do corpo e 64 KiB', () => {

@@ -17,8 +17,9 @@ export function validarPedido(salas: readonly Sala[], pedido: PedidoIntervalo): 
   const sala = salas.find((s) => s.id === pedido.sala);
   if (!sala) throw new ErroDominio(MENSAGENS.salaInexistente(pedido.sala));
 
-  const inicio = lerInstante(pedido.inicio);
-  const fim = lerInstante(pedido.fim);
+  // Conservador: inicio arredonda para baixo e fim para cima (fracao abaixo do ms nunca encolhe o intervalo).
+  const inicio = lerInstante(pedido.inicio, 'baixo');
+  const fim = lerInstante(pedido.fim, 'cima');
   if (inicio === undefined || fim === undefined || fim <= inicio) throw new ErroDominio(MENSAGENS.intervalo);
 
   const dia = inicioDoDiaSaoPaulo(inicio);
@@ -35,8 +36,8 @@ export function sobrepoe(a: Intervalo, b: Intervalo): boolean {
 }
 
 function intervaloDe(r: Reserva): Intervalo | undefined {
-  const inicio = lerInstante(r.inicio);
-  const fim = lerInstante(r.fim);
+  const inicio = lerInstante(r.inicio, 'baixo');
+  const fim = lerInstante(r.fim, 'cima');
   return inicio === undefined || fim === undefined ? undefined : { inicio, fim };
 }
 

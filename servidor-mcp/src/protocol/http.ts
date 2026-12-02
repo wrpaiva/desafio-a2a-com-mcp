@@ -8,7 +8,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { FetchLikeMcpHandler, NodeIncomingMessageLike } from '@modelcontextprotocol/node';
 import { toNodeHandler } from '@modelcontextprotocol/node';
-import { escreverNoStderr, registrarRequests, type Escritor } from './log.js';
+import { escreverNoStderr, registrarRequests, textoSeguroParaLog, type Escritor } from './log.js';
 
 export const CAMINHO_MCP = '/mcp';
 /** Mesmo limite padrao do SDK (4 MiB). */
@@ -53,12 +53,12 @@ function headerUnico(valor: string | string[] | undefined): string | undefined {
 export function criarServidorHttp(opcoes: OpcoesServidorHttp): Server {
   const escrever = opcoes.escrever ?? escreverNoStderr;
   const paraNode = toNodeHandler(opcoes.handler, {
-    onerror: (e) => escrever(`[servidor-mcp] [adapter] ${e.message}`),
+    onerror: (e) => escrever(`[servidor-mcp] [adapter] ${textoSeguroParaLog(e.message)}`),
   });
 
   return createServer((req, res) => {
     void atender(req, res).catch((e: unknown) => {
-      escrever(`[servidor-mcp] erro inesperado: ${e instanceof Error ? e.message : String(e)}`);
+      escrever(`[servidor-mcp] erro inesperado: ${textoSeguroParaLog(e instanceof Error ? e.message : String(e))}`);
       if (!res.headersSent) responderJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } });
       else res.end();
     });

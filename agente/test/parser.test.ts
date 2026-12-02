@@ -91,10 +91,21 @@ describe('interpretarMensagem: entradas malformadas viram invalido', () => {
     ['fim', 'reservar sala=a inicio=b fim=c responsavel=Marty\tfim=d'],
     ['responsavel', 'reservar sala=a inicio=b fim=c responsavel=Marty responsavel=Biff'],
     ['sala', 'reservar sala=a inicio=b fim=c responsavel= sala=z'],
+    ['sala', 'reservar sala=a inicio=b fim=c responsavel=Marty\u00A0sala=z'],
+    ['inicio', 'reservar sala=a inicio=b fim=c responsavel=Marty\u2003inicio=z'],
+    ['fim', 'reservar sala=a inicio=b fim=c responsavel=Marty\u3000fim=z'],
+    ['responsavel', 'reservar sala=a inicio=b fim=c responsavel=\u00A0responsavel=Biff'],
   ])('chave %s repetida depois de responsavel e invalida (nao vira parte do nome)', (chave, texto) => {
     expect(interpretarMensagem(texto)).toEqual({
       tipo: 'invalido',
       motivo: `chave ${chave} repetida depois de responsavel; esperado: reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>`,
+    });
+  });
+
+  it('chave sem espaco antes, dentro do nome, continua parte do nome', () => {
+    expect(interpretarMensagem('reservar sala=a inicio=b fim=c responsavel=Ana-sala=z')).toMatchObject({
+      tipo: 'reservar',
+      responsavel: 'Ana-sala=z',
     });
   });
 

@@ -34,7 +34,7 @@
  *   tools/call (a reserva pode existir) -> `Resultado da reserva desconhecido`. Na
  *   continuacao (ver continuacao.ts), o retry comprovadamente nao enviado devolve a
  *   Task a INPUT_REQUIRED com o mesmo pendente. `enviarMensagem` so rejeita com ErroA2A.
- * - Memoria: o store remove Tasks terminais antigas acima de 10.000 (task/store.ts).
+ * - Memoria: acima de 10.000 o store remove terminais, depois pausadas (WORKING nunca).
  * - A resposta e sempre um DTO novo montado no retorno (snapshot).
  */
 import { lerTraceparent, logAgente, novoTraceparent, type FuncaoLog } from '../observability/traceparent.js';

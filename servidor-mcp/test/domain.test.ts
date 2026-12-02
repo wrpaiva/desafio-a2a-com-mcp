@@ -40,8 +40,10 @@ describe('validacoes (consultarDisponibilidade e reservar)', () => {
     ['fim 1ms depois das 20:00', { sala: 'sala-porao', inicio: h('19:00'), fim: '2026-11-03T20:00:00.001-03:00' }, MENSAGENS.foraDaJanela],
     ['inicio 1ms antes das 08:00', { sala: 'sala-porao', inicio: '2026-11-03T07:59:59.999-03:00', fim: h('09:00') }, MENSAGENS.foraDaJanela],
     ['duracao 2h + 1ms', { sala: 'sala-porao', inicio: h('09:00'), fim: '2026-11-03T11:00:00.001-03:00' }, MENSAGENS.duracao],
-    ['duracao 2h + 0,5ms (fracao abaixo do ms nao e truncada)', { sala: 'sala-porao', inicio: h('08:00'), fim: '2026-11-03T10:00:00.0005-03:00' }, MENSAGENS.intervalo],
-    ['fim 0,4ms depois das 20:00 (fracao abaixo do ms nao e truncada)', { sala: 'sala-porao', inicio: h('19:00'), fim: '2026-11-03T20:00:00.0004-03:00' }, MENSAGENS.intervalo],
+    ['duracao 2h + 0,5ms (fim arredonda para cima)', { sala: 'sala-porao', inicio: h('08:00'), fim: '2026-11-03T10:00:00.0005-03:00' }, MENSAGENS.duracao],
+    ['fim 0,4ms depois das 20:00 (fim arredonda para cima)', { sala: 'sala-porao', inicio: h('19:00'), fim: '2026-11-03T20:00:00.0004-03:00' }, MENSAGENS.foraDaJanela],
+    ['inicio 0,5ms antes das 08:00 (inicio arredonda para baixo)', { sala: 'sala-porao', inicio: '2026-11-03T07:59:59.9995-03:00', fim: h('09:00') }, MENSAGENS.foraDaJanela],
+    ['duracao 2h + 0,1ms pelo inicio (inicio arredonda para baixo)', { sala: 'sala-porao', inicio: '2026-11-03T08:59:59.9999-03:00', fim: h('11:00') }, MENSAGENS.duracao],
     ['ISO invalido no inicio', { sala: 'sala-porao', inicio: 'ontem', fim: h('10:00') }, MENSAGENS.intervalo],
     ['ISO invalido no fim', { sala: 'sala-porao', inicio: h('09:00'), fim: '2026-11-03T10:00:00' }, MENSAGENS.intervalo],
     ['ordem: sala antes do intervalo', pedido('sala-x', '10:00', '09:00'), MENSAGENS.salaInexistente('sala-x')],
@@ -72,6 +74,28 @@ describe('validacoes (consultarDisponibilidade e reservar)', () => {
     const servico = criarServicoSalas();
     expect(servico.reservar({ sala: 'sala-porao', inicio: '2026-11-03T08:00:00.000000-03:00', fim: '2026-11-03T10:00:00.000000-03:00', responsavel: 'Doc' }).tipo).toBe('criada');
     expect(servico.reservar({ sala: 'sala-porao', inicio: h('18:00'), fim: '2026-11-03T20:00:00.0000-03:00', responsavel: 'Doc' }).tipo).toBe('criada');
+  });
+
+  it('fracao abaixo do ms no mesmo ms: piso/teto deixam o intervalo positivo (e o intervalo real tambem e)', () => {
+    const servico = criarServicoSalas();
+    const r = servico.reservar({ sala: 'sala-porao', inicio: '2026-11-03T09:00:00.0001-03:00', fim: '2026-11-03T09:00:00.0002-03:00', responsavel: 'Doc' });
+    expect(r.tipo).toBe('criada');
+    // guardado como recebido
+    expect(r.tipo === 'criada' && [r.reserva.inicio, r.reserva.fim]).toEqual(['2026-11-03T09:00:00.0001-03:00', '2026-11-03T09:00:00.0002-03:00']);
+  });
+
+  it('sobreposicao conservadora: reserva existente com fracao abaixo do ms nao encolhe', () => {
+    const servico = criarServicoSalas();
+    // ocupa [09:00, 10:00:00.0005]: lido como [09:00, 10:00:00.001]
+    expect(servico.reservar({ sala: 'sala-porao', inicio: h('09:00'), fim: '2026-11-03T10:00:00.0005-03:00', responsavel: 'A' }).tipo).toBe('criada');
+    // comecar em 10:00:00.000 conflita (o fim real passa das 10:00)
+    expect(servico.consultarDisponibilidade({ sala: 'sala-porao', inicio: h('10:00'), fim: h('11:00') }).livre).toBe(false);
+    // 10:00:00.001 e adjacente ao teto: livre
+    expect(servico.consultarDisponibilidade({ sala: 'sala-porao', inicio: '2026-11-03T10:00:00.001-03:00', fim: h('11:00') }).livre).toBe(true);
+    // ocupa [12:00:00.9995, 13:00]: lido como [12:00:00.999, 13:00]; terminar em 12:00:00.999 e adjacente
+    expect(servico.reservar({ sala: 'sala-porao', inicio: '2026-11-03T12:00:00.9995-03:00', fim: h('13:00'), responsavel: 'B' }).tipo).toBe('criada');
+    expect(servico.consultarDisponibilidade({ sala: 'sala-porao', inicio: h('11:30'), fim: '2026-11-03T12:00:00.999-03:00' }).livre).toBe(true);
+    expect(servico.consultarDisponibilidade({ sala: 'sala-porao', inicio: h('11:30'), fim: '2026-11-03T12:00:00.9991-03:00' }).livre).toBe(false);
   });
 
   it('CT-009: data no passado e permitida', () => {
