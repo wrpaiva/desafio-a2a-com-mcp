@@ -145,7 +145,7 @@ export function criarServicoAgente(opcoes: OpcoesServicoAgente): ServicoAgente {
       aplicarResultado(reg, resultado, { toolName: TOOL_RESERVA, argumentos }, 'reserva', deps);
     } catch (erro) {
       if (erro instanceof ErroMcp && (erro.codigo !== undefined || erro.naoEnviado)) {
-        // Recusado pelo servidor ou comprovadamente nao enviado: nada foi reservado.
+        // Recusado pelo servidor ou comprovadamente nao enviado (inclui `definitivo`): nada foi reservado.
         falharPorErro(reg, erro, deps);
       } else {
         // Ambiguo: a reserva pode existir (mesma regra da continuacao).

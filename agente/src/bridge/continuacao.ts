@@ -13,8 +13,9 @@
  *     entao reenviar o mesmo requestState e seguro (enquanto valer o TTL). O `pendente`
  *     e devolvido intacto e a Task volta a INPUT_REQUIRED com a mesma linha
  *     `alternativas: ...`; o cliente so precisa reenviar a escolha;
- *   - erro de protocolo JSON-RPC (ex.: -32602 requestState expirado/adulterado) -> FAILED
- *     com a mensagem generica;
+ *   - erro de protocolo JSON-RPC (ex.: -32602 requestState expirado/adulterado) ou falha
+ *     `definitivo` (nada enviado, mas reenviar nao adianta: tool nao anunciada em tools/list;
+ *     devolver a pausa criaria um laco) -> FAILED com a mensagem generica;
  *   - qualquer outra falha e AMBIGUA (timeout, conexao fechada depois do envio, HTTP 5xx,
  *     resposta malformada): o servidor pode ter criado a reserva, e o retry MRTR NAO e
  *     idempotente (reexecutar o mesmo requestState conflitaria com a propria reserva).
@@ -105,7 +106,7 @@ export async function continuarTarefa(
     );
     aplicarResultado(reg, resultado, pendente, resposta.action === 'decline' ? 'recusa' : 'reserva', deps);
   } catch (erro) {
-    if (erro instanceof ErroMcp && erro.codigo === undefined && erro.naoEnviado) {
+    if (erro instanceof ErroMcp && erro.codigo === undefined && erro.naoEnviado && !erro.definitivo) {
       // O retry comprovadamente nao saiu: devolve a pausa intacta; o cliente reenvia a escolha.
       deps.log('mcp.indisponivel', { task: reg.id, erro: detalheSanitizado(erro, pendente.requestState) });
       // A escolha sai do history e volta pelo mesmo caminho da escolha invalida (com limite).
@@ -114,8 +115,9 @@ export async function continuarTarefa(
       deps.log('tarefa.estado', { task: reg.id, estado: reg.estado });
       return;
     }
-    if (erro instanceof ErroMcp && erro.codigo !== undefined) {
-      // Erro de protocolo (ex.: requestState expirado): o servidor recusou; terminal.
+    if (erro instanceof ErroMcp && (erro.codigo !== undefined || erro.definitivo)) {
+      // Erro de protocolo (ex.: requestState expirado: o servidor recusou) ou falha definitiva
+      // sem envio (tool nao anunciada; reenviar nao adianta): terminal.
       falharPorErro(reg, erro, deps, pendente.requestState);
       return;
     }

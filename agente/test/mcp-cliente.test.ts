@@ -6,7 +6,7 @@
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { criarClienteMcp } from '../src/mcp/cliente.js';
+import { criarClienteMcp, provaDeNaoEnvio } from '../src/mcp/cliente.js';
 import { ErroMcp, type ClienteMcp } from '../src/mcp/contrato.js';
 
 type Json = Record<string, any>;
@@ -196,6 +196,10 @@ describe('descoberta', () => {
     const erro = await cliente.chamarTool('voar_delorean', {}).catch((e: unknown) => e);
     expect(erro).toBeInstanceOf(ErroMcp);
     expect((erro as ErroMcp).message).toContain('voar_delorean');
+    // Nada enviado, mas reenviar nao adianta: definitivo (a ponte falha com a mensagem generica).
+    expect((erro as ErroMcp).codigo).toBeUndefined();
+    expect((erro as ErroMcp).naoEnviado).toBe(true);
+    expect((erro as ErroMcp).definitivo).toBe(true);
     expect(falso.metodos()).toEqual(['tools/list']);
   });
 });
@@ -402,5 +406,54 @@ describe('falha no tools/call: nao enviado x ambiguo', () => {
     await rapido.descobrirTools();
     expect((await retomar(rapido)).naoEnviado).toBe(false);
     expect(falso.metodos()).toEqual(['tools/list', 'tools/call']);
+  });
+});
+
+/**
+ * Classificador com cadeias sinteticas no formato do fetch do Node (undici): o codigo so
+ * prova nao envio junto com o syscall da fase de conexao (`connect`/`getaddrinfo`).
+ */
+describe('provaDeNaoEnvio: codigo + syscall', () => {
+  const sys = (code: string, syscall?: string) =>
+    Object.assign(new Error(`${syscall ?? '?'} ${code}`), { code, ...(syscall === undefined ? {} : { syscall }) });
+  const fetchFalhou = (cause: unknown) => new TypeError('fetch failed', { cause });
+  const agregado = (...internos: (Error & { code?: string })[]) => Object.assign(new AggregateError(internos, ''), { code: internos[0]?.code });
+
+  it.each([
+    ['ECONNREFUSED', 'connect'],
+    ['EHOSTUNREACH', 'connect'],
+    ['ENETUNREACH', 'connect'],
+    ['ENOTFOUND', 'getaddrinfo'],
+    ['EAI_AGAIN', 'getaddrinfo'],
+  ])('%s em %s: nao enviado', (code, syscall) => {
+    expect(provaDeNaoEnvio(fetchFalhou(sys(code, syscall)))).toBe(true);
+  });
+
+  it.each([
+    ['ECONNREFUSED', 'read'],
+    ['EHOSTUNREACH', 'read'],
+    ['ENETUNREACH', 'write'],
+    ['ECONNREFUSED', undefined],
+    ['ENOTFOUND', 'connect'],
+    ['EAI_AGAIN', undefined],
+    ['ECONNRESET', 'read'],
+    ['ECONNRESET', 'connect'],
+    ['ETIMEDOUT', 'connect'],
+  ])('%s em %s: ambiguo', (code, syscall) => {
+    expect(provaDeNaoEnvio(fetchFalhou(sys(code, syscall)))).toBe(false);
+  });
+
+  it('AggregateError do happy eyeballs (code no agregado, sem syscall): decide pelos internos', () => {
+    expect(provaDeNaoEnvio(fetchFalhou(agregado(sys('ECONNREFUSED', 'connect'), sys('ECONNREFUSED', 'connect'))))).toBe(true);
+    expect(provaDeNaoEnvio(fetchFalhou(agregado(sys('ECONNREFUSED', 'connect'), sys('ENETUNREACH', 'connect'))))).toBe(true);
+    expect(provaDeNaoEnvio(fetchFalhou(agregado(sys('ECONNREFUSED', 'connect'), sys('ECONNREFUSED', 'read'))))).toBe(false);
+    expect(provaDeNaoEnvio(fetchFalhou(agregado()))).toBe(false);
+  });
+
+  it('SDK sem transporte (NOT_CONNECTED / Not connected): nao enviado; outros erros: ambiguo', () => {
+    expect(provaDeNaoEnvio(Object.assign(new Error('x'), { code: 'NOT_CONNECTED' }))).toBe(true);
+    expect(provaDeNaoEnvio(new Error('Not connected'))).toBe(true);
+    expect(provaDeNaoEnvio(new Error('fetch failed'))).toBe(false);
+    expect(provaDeNaoEnvio('ECONNREFUSED')).toBe(false);
   });
 });

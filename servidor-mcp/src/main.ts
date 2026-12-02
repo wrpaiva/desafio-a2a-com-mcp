@@ -17,13 +17,17 @@ function iniciar(config: ConfigServidorMcp): void {
   const servidor = criarServidorHttp({ handler });
 
   // Falha de bind (EADDRINUSE, EACCES...): mensagem clara e exit 1, sem stack trace.
-  servidor.once('error', (erro: NodeJS.ErrnoException) => {
+  const falhaAoAbrir = (erro: NodeJS.ErrnoException): void => {
     const motivo = erro.code === 'EADDRINUSE' ? `porta ${config.porta} ja esta em uso` : erro.message;
     process.stderr.write(`[servidor-mcp] erro ao abrir o servidor HTTP: ${motivo}\n`);
     process.exit(1);
-  });
+  };
+  servidor.once('error', falhaAoAbrir);
 
   servidor.listen(config.porta, () => {
+    // Depois do bind, um erro do servidor nao e falha de inicializacao: so registra.
+    servidor.off('error', falhaAoAbrir);
+    servidor.on('error', (erro) => process.stderr.write(`[servidor-mcp] erro no servidor HTTP: ${erro.message}\n`));
     process.stderr.write(`[servidor-mcp] ouvindo em http://localhost:${config.porta}${CAMINHO_MCP}\n`);
   });
 

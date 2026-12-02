@@ -11,13 +11,15 @@ import {
   type CodecEstado,
   type EstadoEscolhaSala,
 } from './conflito-reserva.js';
+import { campoHorario, campoResponsavel, campoSala } from './entrada.js';
 import { resultadoErro, resultadoJson } from './resultado.js';
 
+/** Limites de tamanho: ver entrada.ts. No retry os argumentos reenviados passam pelo mesmo schema. */
 export const PedidoReservaIn = z.object({
-  sala: z.string(),
-  inicio: z.string(),
-  fim: z.string(),
-  responsavel: z.string(),
+  sala: campoSala,
+  inicio: campoHorario,
+  fim: campoHorario,
+  responsavel: campoResponsavel,
 });
 
 const textoOuNulo = z.string().nullable();

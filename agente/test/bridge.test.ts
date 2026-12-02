@@ -140,15 +140,46 @@ describe('Task nova', () => {
     ['responsavel nao string', { responsavel: 42 }],
     ['reserva ausente', { reserva: undefined }],
     ['sala vazia', { sala: '' }],
-  ])('sucesso sem campo obrigatorio no structuredContent (%s) -> FAILED "resposta inesperada", sem artifact', async (_nome, troca) => {
-    const { s } = servico((c) => {
+  ])('reservado=true sem campo obrigatorio (%s) -> FAILED "resultado desconhecido" (a reserva provavelmente existe), sem artifact', async (_nome, troca) => {
+    const { s, logs } = servico((c) => {
       const ok = reservado(c.argumentos ?? {}, 'sala-porao');
+      return { ...ok, estruturado: { ...(ok.tipo === 'completo' ? ok.estruturado : {}), ...troca } } as ResultadoTool;
+    });
+    const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00', 'Doc'), {});
+    expect(t.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(t)).toBe('Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao');
+    expect(t.artifacts).toHaveLength(0);
+    expect(logs.some((l) => l.startsWith('mcp.resultado_desconhecido'))).toBe(true);
+  });
+
+  it('reservado=true incompleto no retry (continuacao) tambem -> "resultado desconhecido"', async () => {
+    const { s } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca']);
+      const ok = reservado(c.argumentos ?? {}, 'sala-fusca');
+      return { ...ok, estruturado: { ...(ok.tipo === 'completo' ? ok.estruturado : {}), reserva: undefined } } as ResultadoTool;
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe('Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao');
+  });
+
+  it.each([
+    ['reservado ausente', { reservado: undefined }],
+    ['reservado false', { reservado: false }],
+    ['reservado string', { reservado: 'true' }],
+    ['sem structuredContent', null],
+  ])('sucesso sem reservado=true (%s) -> FAILED "resposta inesperada", sem artifact', async (_nome, troca) => {
+    const { s, logs } = servico((c) => {
+      const ok = reservado(c.argumentos ?? {}, 'sala-porao');
+      if (troca === null) return { tipo: 'completo', isError: false, texto: ok.tipo === 'completo' ? ok.texto : '' };
       return { ...ok, estruturado: { ...(ok.tipo === 'completo' ? ok.estruturado : {}), ...troca } } as ResultadoTool;
     });
     const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00', 'Doc'), {});
     expect(t.status.state).toBe('TASK_STATE_FAILED');
     expect(textoStatus(t)).toBe('Resposta inesperada do servidor MCP');
     expect(t.artifacts).toHaveLength(0);
+    expect(logs.some((l) => l.startsWith('mcp.inesperado'))).toBe(true);
   });
 
   it('isError -> FAILED com o texto exato da tool em status.message e no history', async () => {
@@ -549,6 +580,37 @@ describe('continuacao: falha ambigua (o servidor pode ter processado) -> FAILED,
     const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
     expect(r.status.state).toBe('TASK_STATE_FAILED');
     expect(textoStatus(r)).toBe(DESCONHECIDO);
+  });
+});
+
+describe('tool nao anunciada em tools/list: definitivo, nada enviado -> FAILED generico', () => {
+  const GENERICA = 'Falha ao processar o pedido no servidor MCP';
+  const naoAnunciada = () => new ErroMcp('Tool reservar_sala nao anunciada pelo servidor MCP em tools/list', undefined, true, true);
+
+  it('Task nova -> FAILED com a mensagem generica (nao "resultado desconhecido")', async () => {
+    const { s, chamadas, logs } = servico(() => {
+      throw naoAnunciada();
+    });
+    const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00'), {});
+    expect(t.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(t)).toBe(GENERICA);
+    expect(chamadas.filter((c) => c.metodo === 'chamarTool')).toHaveLength(1);
+    expect(logs.some((l) => l.startsWith('mcp.falha'))).toBe(true);
+  });
+
+  it('continuacao -> FAILED com a mensagem generica, sem devolver a pausa (nao entra em laco)', async () => {
+    const { s, chamadas } = servico((c) => {
+      if (c.metodo === 'chamarTool') return pausa(['sala-fusca', 'sala-mirante']);
+      throw naoAnunciada();
+    });
+    const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+    const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
+    expect(r.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(r)).toBe(GENERICA);
+    expect(r.history.at(-1)).toEqual(r.status.message);
+    const e = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {}).catch((x: unknown) => x);
+    expect((e as ErroA2A).codigo).toBe(CODIGOS_A2A.unsupportedOperation);
+    expect(chamadas.filter((c) => c.metodo === 'retomarTool')).toHaveLength(1);
   });
 });
 

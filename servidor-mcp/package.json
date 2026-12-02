@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Servidor MCP (Streamable HTTP, stateless) da Central de Salas.",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.3"
   },
   "main": "dist/main.js",
   "scripts": {

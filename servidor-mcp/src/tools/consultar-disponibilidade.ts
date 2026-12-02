@@ -1,12 +1,14 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import type { ServicoSalas } from '../domain/contrato.js';
+import { campoHorario, campoSala } from './entrada.js';
 import { comErroDeDominio, resultadoJson } from './resultado.js';
 
+/** Limites de tamanho: ver entrada.ts. */
 export const PedidoIntervaloIn = z.object({
-  sala: z.string(),
-  inicio: z.string(),
-  fim: z.string(),
+  sala: campoSala,
+  inicio: campoHorario,
+  fim: campoHorario,
 });
 
 export const ConflitoOut = z.object({

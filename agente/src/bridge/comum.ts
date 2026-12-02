@@ -23,7 +23,7 @@ export const TOOL_RESERVA = 'reservar_sala';
 /** Mensagens fixas (deterministicas) do agente. */
 export const MENSAGENS = {
   falhaMcp: 'Falha ao processar o pedido no servidor MCP',
-  /** Falha ambigua no retry: o servidor pode ter reservado; nada e reenviado. Texto documentado no README. */
+  /** Falha ambigua (ou reservado=true incompleto): o servidor pode ter reservado; nada e reenviado. Texto documentado no README. */
   resultadoDesconhecido: 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao',
   respostaInesperada: 'Resposta inesperada do servidor MCP',
   pedidoInvalido: (motivo: string) => `Pedido invalido: ${motivo}`,
@@ -97,6 +97,9 @@ export type Modo = 'reserva' | 'recusa';
  * - input_required -> INPUT_REQUIRED com `alternativas: a, b`, guardando `pendente`;
  * - sucesso -> COMPLETED com artifact `reserva` (modo reserva) ou CANCELED (modo recusa,
  *   so se `structuredContent.reservado === false`; qualquer outra coisa -> FAILED generico).
+ *   No modo reserva: sem `reservado === true` -> FAILED `Resposta inesperada`; com
+ *   `reservado === true` mas sem algum campo obrigatorio -> FAILED `Resultado da reserva
+ *   desconhecido` (a reserva provavelmente existe).
  */
 export function aplicarResultado(
   reg: RegistroTarefa,
@@ -144,21 +147,25 @@ export function aplicarResultado(
   }
 
   const e = resultado.estruturado ?? {};
+  if (e.reservado !== true) {
+    deps.log('mcp.inesperado', { task: reg.id, tipo: 'completo' });
+    mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.respostaInesperada, deps);
+    return;
+  }
   const reserva = texto(e.reserva);
   const sala = texto(e.sala);
   const inicio = texto(e.inicio);
   const fim = texto(e.fim);
   const responsavel = texto(e.responsavel);
-  if (
-    e.reservado !== true ||
-    reserva === undefined ||
-    sala === undefined ||
-    inicio === undefined ||
-    fim === undefined ||
-    responsavel === undefined ||
-    reg.politica === undefined
-  ) {
-    deps.log('mcp.inesperado', { task: reg.id, tipo: 'completo' });
+  if (reserva === undefined || sala === undefined || inicio === undefined || fim === undefined || responsavel === undefined) {
+    // reservado=true: a reserva provavelmente existe, mas sem os dados para o artifact.
+    deps.log('mcp.resultado_desconhecido', { task: reg.id, tipo: 'completo', motivo: 'reservado sem campos obrigatorios' });
+    mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.resultadoDesconhecido, deps);
+    return;
+  }
+  if (reg.politica === undefined) {
+    // Invariante: abrirTarefa le a politica antes do primeiro tools/call.
+    deps.log('mcp.inesperado', { task: reg.id, tipo: 'completo', motivo: 'politica ausente' });
     mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.respostaInesperada, deps);
     return;
   }

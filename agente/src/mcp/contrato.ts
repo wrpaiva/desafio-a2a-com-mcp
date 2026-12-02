@@ -48,6 +48,10 @@ export type ResultadoTool =
  * - ambiguo (`naoEnviado: false`, sem `codigo`): o request pode ter sido processado
  *   (timeout, conexao fechada/resetada depois do envio, HTTP nao-OK incl. 5xx, content-type
  *   inesperado, resposta malformada). O resultado e desconhecido; nao reenviar.
+ *
+ * `definitivo: true` (sempre com `naoEnviado: true`, sem `codigo`): nada foi enviado, mas
+ * reenviar nao adianta (ex.: tool nao anunciada em tools/list). Tratado como erro de
+ * protocolo: FAILED com a mensagem generica, inclusive na continuacao (que nao devolve a pausa).
  */
 export class ErroMcp extends Error {
   override readonly name = 'ErroMcp';
@@ -55,6 +59,7 @@ export class ErroMcp extends Error {
     message: string,
     readonly codigo?: number,
     readonly naoEnviado = false,
+    readonly definitivo = false,
   ) {
     super(message);
   }

@@ -13,7 +13,8 @@
  * (inputResponses + requestState ecoado), mapeamento para o contrato e erros como ErroMcp.
  * Nenhuma chamada e repetida em falha de rede (nada de retry automatico de tools/call).
  * Toda falha sem codigo JSON-RPC sai com `naoEnviado` (ver provaDeNaoEnvio): so com prova
- * de que o tools/call nao chegou ao servidor o chamador pode reenviar o mesmo requestState.
+ * de que o tools/call nao chegou ao servidor (e sem `definitivo`) o chamador pode reenviar
+ * o mesmo requestState.
  */
 import {
   Client,
@@ -56,38 +57,43 @@ function metaDe(ctx: ContextoChamada | undefined): { _meta?: { traceparent: stri
 
 /**
  * Codigos de erro do sistema (Node/undici) que provam que a conexao TCP nem foi
- * estabelecida, logo nenhum byte do request saiu. ECONNRESET, EPIPE, ETIMEDOUT,
- * UND_ERR_SOCKET etc. NAO entram: podem acontecer depois do envio.
+ * estabelecida, logo nenhum byte do request saiu, mas SO junto com o syscall da fase de
+ * conexao no mesmo objeto de erro: ECONNREFUSED/EHOSTUNREACH/ENETUNREACH tambem podem
+ * chegar num socket ja aberto (ex.: ICMP inalcancavel reportado no `read`), e ai o request
+ * pode ter saido. ECONNRESET, EPIPE, ETIMEDOUT, UND_ERR_SOCKET etc. NAO entram.
  */
-const CODIGOS_SEM_CONEXAO: ReadonlySet<string> = new Set([
-  'ECONNREFUSED',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
+const SYSCALL_SEM_CONEXAO: ReadonlyMap<string, string> = new Map([
+  ['ECONNREFUSED', 'connect'],
+  ['EHOSTUNREACH', 'connect'],
+  ['ENETUNREACH', 'connect'],
+  ['ENOTFOUND', 'getaddrinfo'],
+  ['EAI_AGAIN', 'getaddrinfo'],
 ]);
 
 /**
  * Classificador conservador: true so com PROVA de que o request nao chegou ao servidor.
- * Verificado contra o SDK 2.4.0 e o fetch do Node:
- * - `TypeError: fetch failed` cuja cadeia `cause` traz um codigo de CODIGOS_SEM_CONEXAO
- *   (em AggregateError do happy eyeballs, todas as tentativas precisam ser desse tipo);
+ * Verificado contra o SDK 2.4.0 e o fetch do Node (undici, Node 25):
+ * - `TypeError: fetch failed` cuja cadeia `cause` traz um erro com codigo E syscall de
+ *   SYSCALL_SEM_CONEXAO (porta fechada: `ECONNREFUSED`/`connect`; DNS: `ENOTFOUND`/`getaddrinfo`);
+ * - AggregateError do happy eyeballs (host com IPv6 e IPv4): o agregado traz `code` mas nao
+ *   `syscall`; decide pelos internos, e todas as tentativas precisam provar nao envio;
  * - SdkError `NOT_CONNECTED` ou o `Error('Not connected')` que `Protocol.request` rejeita
  *   antes de chamar `transport.send` quando nao ha transporte.
  * Todo o resto e ambiguo: `REQUEST_TIMEOUT` e `CONNECTION_CLOSED` (o request ja saiu),
  * `CLIENT_HTTP_NOT_IMPLEMENTED` (o SDK lanca isso para QUALQUER status nao-OK, inclusive
  * 5xx depois de o servidor ter processado), `CLIENT_HTTP_UNEXPECTED_CONTENT`, JSON quebrado,
- * `fetch failed` por socket fechado/resetado etc.
+ * `fetch failed` por socket fechado/resetado etc. Exportado para os testes.
  */
-function provaDeNaoEnvio(erro: unknown, profundidade = 0): boolean {
+export function provaDeNaoEnvio(erro: unknown, profundidade = 0): boolean {
   if (profundidade > 5 || !(erro instanceof Error)) return false;
-  const codigo = (erro as { code?: unknown }).code;
-  if (typeof codigo === 'string' && (CODIGOS_SEM_CONEXAO.has(codigo) || codigo === 'NOT_CONNECTED')) return true;
-  if (codigo === undefined && erro.constructor === Error && erro.message === 'Not connected') return true;
-  if (erro instanceof AggregateError && codigo === undefined) {
+  const { code: codigo, syscall } = erro as { code?: unknown; syscall?: unknown };
+  if (erro instanceof AggregateError) {
     const internos: unknown[] = erro.errors;
     return internos.length > 0 && internos.every((e) => provaDeNaoEnvio(e, profundidade + 1));
   }
+  if (typeof codigo === 'string' && SYSCALL_SEM_CONEXAO.has(codigo)) return SYSCALL_SEM_CONEXAO.get(codigo) === syscall;
+  if (codigo === 'NOT_CONNECTED') return true;
+  if (codigo === undefined && erro.constructor === Error && erro.message === 'Not connected') return true;
   return provaDeNaoEnvio(erro.cause, profundidade + 1);
 }
 
@@ -187,7 +193,8 @@ export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {
       throw antesDoEnvio(erro, `tools/call ${params.name}`);
     }
     if (!anunciadas.has(params.name)) {
-      throw new ErroMcp(`Tool ${params.name} nao anunciada pelo servidor MCP em tools/list`);
+      // Nada enviado, mas reenviar nao adianta: definitivo (ver ErroMcp).
+      throw new ErroMcp(`Tool ${params.name} nao anunciada pelo servidor MCP em tools/list`, undefined, true, true);
     }
     let resultado: unknown;
     try {
