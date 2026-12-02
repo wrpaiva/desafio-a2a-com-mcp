@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Smoke test do caminho do avaliador: sobe os dois processos com `npm run start:mcp`
+# e `npm run start:agente` (exatamente os comandos do README), espera ficarem
+# prontos, confere o Agent Card (HTTP 200) e faz um SendMessage de sala livre que
+# precisa terminar em TASK_STATE_COMPLETED com o artifact "reserva". No fim, encerra
+# os dois GRUPOS de processos (npm e o node filho).
+#
+# Uso: bash scripts/smoke-start.sh   (exige `npm run build` antes)
+#
+# Ambiente:
+#   SMOKE_MCP_PORT (7311), SMOKE_AGENTE_PORT (7310)  portas (diferentes das padrao,
+#                                        para nao colidir com processos ja no ar)
+#   REQUEST_STATE_SECRET                 opcional; se ausente, gera um so em memoria
+#   PRONTIDAO_TIMEOUT_S (30)             prazo para os processos ficarem prontos
+set -euo pipefail
+
+RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MCP_PORT_SMOKE="${SMOKE_MCP_PORT:-7311}"
+AGENTE_PORT_SMOKE="${SMOKE_AGENTE_PORT:-7310}"
+PRONTIDAO_TIMEOUT_S="${PRONTIDAO_TIMEOUT_S:-30}"
+
+erro() { printf '[smoke-start] ERRO: %s\n' "$*" >&2; }
+info() { printf '[smoke-start] %s\n' "$*"; }
+
+for cmd in node npm python3 curl; do
+  command -v "$cmd" >/dev/null 2>&1 || { erro "comando obrigatorio ausente: $cmd"; exit 2; }
+done
+cd "$RAIZ"
+for arquivo in servidor-mcp/dist/main.js agente/dist/main.js; do
+  [[ -f "$arquivo" ]] || { erro "$arquivo ausente; rode npm run build"; exit 2; }
+done
+
+porta_ocupada() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+for porta in "$MCP_PORT_SMOKE" "$AGENTE_PORT_SMOKE"; do
+  if porta_ocupada "$porta"; then erro "porta $porta ocupada"; exit 2; fi
+done
+
+# Segredo: exportado (como o README manda), nunca impresso nem passado em argv.
+if [[ -z "${REQUEST_STATE_SECRET:-}" ]]; then
+  REQUEST_STATE_SECRET="$(python3 -c "import secrets; print(secrets.token_hex(32))")"
+fi
+export REQUEST_STATE_SECRET
+
+dir_logs="$(mktemp -d "${TMPDIR:-/tmp}/smoke-start.XXXXXX")"
+log_mcp="$dir_logs/servidor-mcp.log"
+log_agente="$dir_logs/agente.log"
+
+# Controle de jobs ligado: cada job em background vira lider do proprio grupo de
+# processos (pgid = pid do job), e `kill -- -<pgid>` derruba o npm e o node filho.
+set -m
+pid_mcp=""
+pid_agente=""
+encerrar_grupo() {
+  local pgid="$1" i
+  [[ -n "$pgid" ]] || return 0
+  kill -TERM -- "-$pgid" 2>/dev/null || true
+  for i in $(seq 1 50); do
+    kill -0 -- "-$pgid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL -- "-$pgid" 2>/dev/null || true
+}
+ao_sair() {
+  local rc=$?
+  trap - EXIT INT TERM
+  set +m  # sem as notificacoes "Terminado" do controle de jobs; os grupos ja existem
+  encerrar_grupo "$pid_agente"
+  encerrar_grupo "$pid_mcp"
+  wait 2>/dev/null || true
+  if (( rc != 0 )); then
+    echo "--- stderr/stdout do servidor MCP ---" >&2; cat "$log_mcp" >&2 || true
+    echo "--- stderr/stdout do agente ---" >&2; cat "$log_agente" >&2 || true
+  fi
+  # O segredo nao pode aparecer em nenhum log (padrao via stdin, fora do argv).
+  if grep -q -i -F -f <(printf '%s\n' "$REQUEST_STATE_SECRET") "$log_mcp" "$log_agente"; then
+    erro "o valor de REQUEST_STATE_SECRET aparece nos logs"
+    rc=3
+  fi
+  rm -rf "$dir_logs"
+  exit "$rc"
+}
+trap ao_sair EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+esperar() {
+  local descricao="$1" pid="$2"
+  shift 2
+  local limite=$((SECONDS + PRONTIDAO_TIMEOUT_S))
+  until "$@"; do
+    kill -0 "$pid" 2>/dev/null || { erro "$descricao terminou antes de ficar pronto"; return 1; }
+    (( SECONDS < limite )) || { erro "$descricao nao ficou pronto em ${PRONTIDAO_TIMEOUT_S}s"; return 1; }
+    sleep 0.2
+  done
+}
+agente_pronto() {
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$AGENTE_PORT_SMOKE/.well-known/agent-card.json")" == "200" ]] \
+    && grep -q 'mcp.descoberta.ok' "$log_agente"
+}
+
+info "npm run start:mcp (MCP_PORT=$MCP_PORT_SMOKE)"
+MCP_PORT="$MCP_PORT_SMOKE" npm run start:mcp >"$log_mcp" 2>&1 &
+pid_mcp=$!
+esperar "servidor-mcp" "$pid_mcp" porta_ocupada "$MCP_PORT_SMOKE"
+
+info "npm run start:agente (AGENTE_PORT=$AGENTE_PORT_SMOKE)"
+env -u REQUEST_STATE_SECRET AGENTE_PORT="$AGENTE_PORT_SMOKE" MCP_URL="http://localhost:$MCP_PORT_SMOKE/mcp" \
+  npm run start:agente >"$log_agente" 2>&1 &
+pid_agente=$!
+esperar "agente" "$pid_agente" agente_pronto
+
+codigo_card="$(curl -s -o "$dir_logs/card.json" -w '%{http_code}' "http://localhost:$AGENTE_PORT_SMOKE/.well-known/agent-card.json")"
+[[ "$codigo_card" == "200" ]] || { erro "Agent Card respondeu HTTP $codigo_card"; exit 1; }
+python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$dir_logs/card.json" \
+  || { erro "Agent Card nao e JSON"; exit 1; }
+info "ok: Agent Card HTTP 200 com JSON"
+
+corpo='{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"smoke-1","role":"ROLE_USER","parts":[{"text":"reservar sala=sala-porao inicio=2026-11-03T09:00:00-03:00 fim=2026-11-03T10:00:00-03:00 responsavel=Smoke"}]}}}'
+curl -s "http://localhost:$AGENTE_PORT_SMOKE/a2a" -H 'Content-Type: application/json' \
+  -H 'traceparent: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' \
+  -d "$corpo" >"$dir_logs/send.json"
+python3 - "$dir_logs/send.json" <<'EOF'
+import json, sys
+task = json.load(open(sys.argv[1]))["result"]["task"]
+estado = task["status"]["state"]
+nomes = [a.get("name") for a in task.get("artifacts", [])]
+if estado != "TASK_STATE_COMPLETED" or "reserva" not in nomes:
+    sys.exit(f"[smoke-start] ERRO: esperado TASK_STATE_COMPLETED com artifact reserva; veio {estado} {nomes}")
+print(f"[smoke-start] ok: SendMessage {estado}, artifact reserva")
+EOF
+grep -q '0af7651916cd43dd8448eb211c80319c' "$log_mcp" \
+  || { erro "trace-id do SendMessage ausente no log do servidor MCP"; exit 1; }
+info "ok: trace-id propagado ate o servidor MCP"
+info "smoke test do caminho npm run start:* passou"

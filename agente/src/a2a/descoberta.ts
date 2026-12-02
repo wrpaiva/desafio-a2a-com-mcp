@@ -11,7 +11,7 @@
 import { setTimeout as dormir } from 'node:timers/promises';
 import type { ClienteMcp } from '../mcp/contrato.js';
 import type { ServicoAgente } from '../task/contrato.js';
-import type { FuncaoLog } from './servidor.js';
+import type { FuncaoLog } from '../observability/traceparent.js';
 
 export interface OpcoesDescoberta {
   readonly clienteMcp: ClienteMcp;

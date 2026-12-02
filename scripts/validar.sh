@@ -148,7 +148,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 info "subindo servidor-mcp na porta $MCP_PORT"
-env REQUEST_STATE_SECRET="$segredo" MCP_PORT="$MCP_PORT" \
+# Atribuicao como prefixo do comando (e nao `env VAR=valor node ...`): o bash exporta
+# o segredo so para o ambiente deste node, sem passar o valor pelo argv de nenhum
+# processo (argv e legivel por qualquer usuario via `ps`; o ambiente, so pelo dono).
+REQUEST_STATE_SECRET="$segredo" MCP_PORT="$MCP_PORT" \
   node --enable-source-maps servidor-mcp/dist/main.js \
   >"$dir_logs/servidor-mcp.stdout.log" 2>"$log_mcp" &
 pid_mcp=$!

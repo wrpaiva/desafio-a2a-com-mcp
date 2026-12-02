@@ -28,15 +28,16 @@
  * - Continuacao: taskId desconhecido -> taskNotFound; Task terminal ->
  *   unsupportedOperation; Task em WORKING (continuacao concorrente) ->
  *   unsupportedOperation; INPUT_REQUIRED -> continuarTarefa.
- * - Falha MCP (ErroMcp ou excecao) termina a Task em FAILED com mensagem
- *   generica; nada de retry automatico. Excecao: MCP inalcancavel durante uma
- *   continuacao devolve a Task a INPUT_REQUIRED com o mesmo pendente (ver
- *   continuacao.ts). `enviarMensagem` so rejeita com ErroA2A.
+ * - Falha MCP termina a Task em FAILED; nada de retry automatico. Erro de protocolo
+ *   ou chamada comprovadamente nao enviada -> mensagem generica; falha ambigua no
+ *   tools/call (a reserva pode existir) -> `Resultado da reserva desconhecido`. Na
+ *   continuacao (ver continuacao.ts), o retry comprovadamente nao enviado devolve a
+ *   Task a INPUT_REQUIRED com o mesmo pendente. `enviarMensagem` so rejeita com ErroA2A.
  * - Memoria: o store remove Tasks terminais antigas acima de 10.000 (task/store.ts).
  * - A resposta e sempre um DTO novo montado no retorno (snapshot).
  */
-import { lerTraceparent, logAgente, novoTraceparent } from '../observability/traceparent.js';
-import type { ClienteMcp } from '../mcp/contrato.js';
+import { lerTraceparent, logAgente, novoTraceparent, type FuncaoLog } from '../observability/traceparent.js';
+import { ErroMcp, type ClienteMcp } from '../mcp/contrato.js';
 import { interpretarMensagem, textoDasPartes } from '../parser/pedido.js';
 import {
   CODIGOS_A2A,
@@ -58,7 +59,6 @@ import {
   mudarEstado,
   TOOL_RESERVA,
   type DepsPonte,
-  type FuncaoLog,
 } from './comum.js';
 import { continuarTarefa } from './continuacao.js';
 
@@ -136,10 +136,21 @@ export function criarServicoAgente(opcoes: OpcoesServicoAgente): ServicoAgente {
     };
     try {
       reg.politica = await deps.clienteMcp.lerVersaoPolitica(ctxMcp(reg));
+    } catch (erro) {
+      falharPorErro(reg, erro, deps);
+      return reg;
+    }
+    try {
       const resultado = await deps.clienteMcp.chamarTool(TOOL_RESERVA, argumentos, ctxMcp(reg));
       aplicarResultado(reg, resultado, { toolName: TOOL_RESERVA, argumentos }, 'reserva', deps);
     } catch (erro) {
-      falharPorErro(reg, erro, deps);
+      if (erro instanceof ErroMcp && (erro.codigo !== undefined || erro.naoEnviado)) {
+        // Recusado pelo servidor ou comprovadamente nao enviado: nada foi reservado.
+        falharPorErro(reg, erro, deps);
+      } else {
+        // Ambiguo: a reserva pode existir (mesma regra da continuacao).
+        falharPorErro(reg, erro, deps, undefined, MENSAGENS.resultadoDesconhecido, 'mcp.resultado_desconhecido');
+      }
     }
     return reg;
   }

@@ -60,7 +60,6 @@ const pausa = (alternativas: string[], requestState = SENTINELA, chave = 'k-sala
   chave,
   alternativas,
   requestState,
-  mensagem: 'Sala ocupada; escolha outra',
 });
 const recusado: ResultadoTool = {
   tipo: 'completo',
@@ -133,6 +132,23 @@ describe('Task nova', () => {
       argumentos: { sala: 'sala-porao', inicio: h('09:00'), fim: h('10:00'), responsavel: 'Doc' },
     });
     expect(s.obterTarefa(t.id)).toEqual(t);
+  });
+
+  it.each([
+    ['inicio', { inicio: undefined }],
+    ['fim vazio', { fim: '' }],
+    ['responsavel nao string', { responsavel: 42 }],
+    ['reserva ausente', { reserva: undefined }],
+    ['sala vazia', { sala: '' }],
+  ])('sucesso sem campo obrigatorio no structuredContent (%s) -> FAILED "resposta inesperada", sem artifact', async (_nome, troca) => {
+    const { s } = servico((c) => {
+      const ok = reservado(c.argumentos ?? {}, 'sala-porao');
+      return { ...ok, estruturado: { ...(ok.tipo === 'completo' ? ok.estruturado : {}), ...troca } } as ResultadoTool;
+    });
+    const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00', 'Doc'), {});
+    expect(t.status.state).toBe('TASK_STATE_FAILED');
+    expect(textoStatus(t)).toBe('Resposta inesperada do servidor MCP');
+    expect(t.artifacts).toHaveLength(0);
   });
 
   it('isError -> FAILED com o texto exato da tool em status.message e no history', async () => {
@@ -223,6 +239,25 @@ describe('Task nova', () => {
     expect(JSON.stringify(t)).not.toContain('fetch failed');
     expect(chamadas.filter((c) => c.metodo === 'chamarTool')).toHaveLength(1);
     expect(logs.some((l) => l.includes('mcp.falha'))).toBe(true);
+  });
+
+  it('falha ambigua na chamada inicial -> FAILED com resultado desconhecido; nao enviado -> generica', async () => {
+    const casos: [ErroMcp | Error, string][] = [
+      [new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ECONNRESET ${SENTINELA}`, undefined, false), 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao'],
+      [new Error(`inesperado ${SENTINELA}`), 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao'],
+      [new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ECONNREFUSED ${SENTINELA}`, undefined, true), 'Falha ao processar o pedido no servidor MCP'],
+    ];
+    for (const [erro, esperado] of casos) {
+      const { s, chamadas, logs } = servico(() => {
+        throw erro;
+      });
+      const t = await s.enviarMensagem(reservar('sala-porao', '09:00', '10:00'), {});
+      expect(t.status.state).toBe('TASK_STATE_FAILED');
+      expect(textoStatus(t)).toBe(esperado);
+      expect(JSON.stringify(t)).not.toContain(SENTINELA);
+      expect(chamadas.filter((c) => c.metodo === 'chamarTool')).toHaveLength(1);
+      expect(logs.some((l) => l.startsWith(esperado.startsWith('Resultado') ? 'mcp.resultado_desconhecido' : 'mcp.falha'))).toBe(true);
+    }
   });
 
   it('falha ao ler a politica -> FAILED sem chamar reservar_sala', async () => {
@@ -417,8 +452,8 @@ describe('continuacao (MRTR)', () => {
   });
 });
 
-describe('continuacao: MCP fora do ar (erro de transporte)', () => {
-  const transporte = () => new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ${SENTINELA}`, undefined, true);
+describe('continuacao: MCP inalcancavel, request comprovadamente nao enviado', () => {
+  const transporte = () => new ErroMcp(`Falha MCP em tools/call reservar_sala: fetch failed ECONNREFUSED ${SENTINELA}`, undefined, true);
 
   it('volta para INPUT_REQUIRED com a mesma linha de alternativas e o mesmo pendente; reenviar a escolha conclui', async () => {
     let fora = true;
@@ -473,15 +508,47 @@ describe('continuacao: MCP fora do ar (erro de transporte)', () => {
     expect((await p1).status.state).toBe('TASK_STATE_INPUT_REQUIRED');
   });
 
-  it('erro sem codigo que NAO e transporte (resposta malformada) -> FAILED', async () => {
+});
+
+describe('continuacao: falha ambigua (o servidor pode ter processado) -> FAILED, sem retry', () => {
+  const DESCONHECIDO = 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao';
+
+  it.each([
+    ['socket derrubado apos o envio', `Falha MCP em tools/call reservar_sala: fetch failed ECONNRESET ${SENTINELA}`],
+    ['timeout', `Falha MCP em tools/call reservar_sala: Request timed out ${SENTINELA}`],
+    ['HTTP 500/502', `Falha MCP em tools/call reservar_sala: Error POSTing to endpoint: ${SENTINELA}`],
+    ['resposta malformada', 'Resultado malformado de tools/call: content ausente'],
+  ])('%s -> FAILED com a mensagem exata, pendente limpo, uma unica chamada', async (_nome, detalhe) => {
+    for (const escolha of ['escolha=sala-fusca', 'escolha=recusar']) {
+      const { s, chamadas, logs } = servico((c) => {
+        if (c.metodo === 'chamarTool') return pausa(['sala-fusca', 'sala-mirante']);
+        throw new ErroMcp(detalhe, undefined, false);
+      });
+      const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
+      const r = await s.enviarMensagem(pedido(escolha, { taskId: t.id }), {});
+      expect(r.status.state).toBe('TASK_STATE_FAILED');
+      expect(textoStatus(r)).toBe(DESCONHECIDO);
+      expect(r.history.at(-1)).toEqual(r.status.message);
+      for (const corpo of [JSON.stringify(r), JSON.stringify(s.obterTarefa(t.id)), logs.join('\n')]) {
+        expect(corpo).not.toContain(SENTINELA);
+      }
+      expect(logs.some((l) => l.startsWith('mcp.resultado_desconhecido'))).toBe(true);
+      // terminal: o pendente foi descartado; uma nova escolha e recusada e nao chama o MCP
+      const e = await s.enviarMensagem(pedido(escolha, { taskId: t.id }), {}).catch((x: unknown) => x);
+      expect((e as ErroA2A).codigo).toBe(CODIGOS_A2A.unsupportedOperation);
+      expect(chamadas.filter((c) => c.metodo === 'retomarTool')).toHaveLength(1);
+    }
+  });
+
+  it('erro qualquer (nao ErroMcp) no retry tambem e ambiguo', async () => {
     const { s } = servico((c) => {
       if (c.metodo === 'chamarTool') return pausa(['sala-fusca']);
-      throw new ErroMcp('Resultado malformado de tools/call: content ausente');
+      throw new Error('inesperado');
     });
     const t = await s.enviarMensagem(reservar('sala-garagem', '14:00', '15:00'), {});
     const r = await s.enviarMensagem(pedido('escolha=sala-fusca', { taskId: t.id }), {});
     expect(r.status.state).toBe('TASK_STATE_FAILED');
-    expect(textoStatus(r)).toBe('Falha ao processar o pedido no servidor MCP');
+    expect(textoStatus(r)).toBe(DESCONHECIDO);
   });
 });
 

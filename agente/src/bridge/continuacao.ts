@@ -7,12 +7,18 @@
  * - Escolha valida: retry MRTR (retomarTool) com os argumentos originais, a mesma
  *   chave, `accept` + `content.sala` e o requestState ecoado sem modificacao.
  * - `recusar`: retry com `decline` -> CANCELED.
- * - MCP fora do ar no retry (ErroMcp de transporte: fetch falhou, conexao recusada,
- *   timeout): o `pendente` e devolvido intacto e a Task volta a INPUT_REQUIRED com a
- *   mesma linha `alternativas: ...`; o cliente so precisa reenviar a escolha. O
- *   requestState continua valido (TTL) e o servidor aceita o mesmo retry de novo.
- *   Erro de protocolo JSON-RPC (ex.: -32602 requestState expirado/adulterado) ou
- *   resposta malformada -> FAILED. Nada de retry automatico.
+ * - Falha do retry, em tres casos (ver ErroMcp em mcp/contrato.ts). Nada de retry automatico:
+ *   - comprovadamente NAO enviado (`naoEnviado`: conexao recusada, DNS/rede inalcancavel,
+ *     falha na conexao/descoberta antes do tools/call): o servidor nunca viu esta escolha,
+ *     entao reenviar o mesmo requestState e seguro (enquanto valer o TTL). O `pendente`
+ *     e devolvido intacto e a Task volta a INPUT_REQUIRED com a mesma linha
+ *     `alternativas: ...`; o cliente so precisa reenviar a escolha;
+ *   - erro de protocolo JSON-RPC (ex.: -32602 requestState expirado/adulterado) -> FAILED
+ *     com a mensagem generica;
+ *   - qualquer outra falha e AMBIGUA (timeout, conexao fechada depois do envio, HTTP 5xx,
+ *     resposta malformada): o servidor pode ter criado a reserva, e o retry MRTR NAO e
+ *     idempotente (reexecutar o mesmo requestState conflitaria com a propria reserva).
+ *     -> FAILED com `Resultado da reserva desconhecido: ...`; o pendente e descartado.
  *
  * Concorrencia: o `pendente` e reivindicado (lido e apagado) e a Task vai para
  * WORKING de forma sincrona, antes do primeiro await. Uma segunda continuacao
@@ -32,11 +38,19 @@ import {
   type Pendente,
   type RegistroTarefa,
 } from '../task/registro.js';
-import { aplicarResultado, ctxMcp, falharPorErro, MENSAGENS, mensagemAgente, type DepsPonte } from './comum.js';
+import {
+  aplicarResultado,
+  ctxMcp,
+  detalheSanitizado,
+  falharPorErro,
+  MENSAGENS,
+  mensagemAgente,
+  type DepsPonte,
+} from './comum.js';
 
 /**
  * Reanuncia a pausa (mesmo `pendente`, mesma linha `alternativas: ...`), vindo de
- * INPUT_REQUIRED (escolha invalida) ou de WORKING (MCP fora do ar). A troca (mensagem
+ * INPUT_REQUIRED (escolha invalida) ou de WORKING (retry nao enviado). A troca (mensagem
  * do usuario + pausa) so entra no history ate o limite por pausa.
  */
 function reanunciarPausa(reg: RegistroTarefa, pendente: Pendente, mensagemUsuario: Mensagem, deps: DepsPonte): void {
@@ -91,16 +105,21 @@ export async function continuarTarefa(
     );
     aplicarResultado(reg, resultado, pendente, resposta.action === 'decline' ? 'recusa' : 'reserva', deps);
   } catch (erro) {
-    if (erro instanceof ErroMcp && erro.transporte && erro.codigo === undefined) {
-      // MCP inalcancavel: devolve a pausa intacta; o cliente reenvia a escolha.
-      deps.log('mcp.indisponivel', { task: reg.id, erro: erro.message.split(pendente.requestState).join('[omitido]') });
+    if (erro instanceof ErroMcp && erro.codigo === undefined && erro.naoEnviado) {
+      // O retry comprovadamente nao saiu: devolve a pausa intacta; o cliente reenvia a escolha.
+      deps.log('mcp.indisponivel', { task: reg.id, erro: detalheSanitizado(erro, pendente.requestState) });
       // A escolha sai do history e volta pelo mesmo caminho da escolha invalida (com limite).
       if (reg.historico.at(-1) === mensagemUsuario) reg.historico.pop();
       reanunciarPausa(reg, pendente, mensagemUsuario, deps);
       deps.log('tarefa.estado', { task: reg.id, estado: reg.estado });
       return;
     }
-    // Sem retry automatico: erro de protocolo (ex.: requestState expirado) e terminal.
-    falharPorErro(reg, erro, deps, pendente.requestState);
+    if (erro instanceof ErroMcp && erro.codigo !== undefined) {
+      // Erro de protocolo (ex.: requestState expirado): o servidor recusou; terminal.
+      falharPorErro(reg, erro, deps, pendente.requestState);
+      return;
+    }
+    // Ambiguo: a reserva pode existir. Terminal, sem reenviar o requestState.
+    falharPorErro(reg, erro, deps, pendente.requestState, MENSAGENS.resultadoDesconhecido, 'mcp.resultado_desconhecido');
   }
 }

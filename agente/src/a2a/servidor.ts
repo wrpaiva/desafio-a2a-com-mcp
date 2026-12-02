@@ -14,7 +14,7 @@
  * de detalhe interno (nem requestState) na resposta.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { logAgente, type CamposLog } from '../observability/traceparent.js';
+import { logAgente, type FuncaoLog } from '../observability/traceparent.js';
 import {
   CODIGOS_A2A,
   ErroA2A,
@@ -28,8 +28,6 @@ export const CAMINHO_CARD = '/.well-known/agent-card.json';
 export const CAMINHO_A2A = '/a2a';
 /** Limite do corpo de um request JSON-RPC (1 MiB). */
 export const LIMITE_CORPO_PADRAO = 1024 * 1024;
-
-export type FuncaoLog = (evento: string, campos?: CamposLog) => void;
 
 export interface OpcoesServidorA2A {
   readonly servico: ServicoAgente;

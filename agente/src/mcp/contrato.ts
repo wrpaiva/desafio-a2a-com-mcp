@@ -32,26 +32,29 @@ export type ResultadoTool =
       readonly tipo: 'input_required';
       /** Chave unica de inputRequests, devolvida igual em inputResponses. */
       readonly chave: string;
-      /** Opcoes de `requestedSchema.properties.sala` (enum, ou [const]), na ordem recebida. */
+      /** Opcoes de `requestedSchema.properties.sala` (enum, ou [const]), na ordem recebida; nunca vazia. */
       readonly alternativas: readonly string[];
       /** Opaco. Nunca abrir, interpretar nem expor ao cliente A2A. */
       readonly requestState: string;
-      readonly mensagem?: string;
     };
 
 /**
- * Erro do lado MCP. Tres familias:
- * - protocolo JSON-RPC (`codigo` numerico, ex.: -32602 requestState expirado/adulterado, -32021);
- * - transporte (`transporte: true`, sem `codigo`): fetch falhou, conexao recusada/derrubada,
- *   timeout, resposta HTTP que nao e JSON-RPC. O pedido pode nem ter chegado ao servidor;
- * - resposta fora do formato esperado (nenhum dos dois).
+ * Erro do lado MCP. Tres familias, e so a segunda permite reenviar o mesmo request:
+ * - protocolo JSON-RPC (`codigo` numerico, ex.: -32602 requestState expirado/adulterado,
+ *   -32021): o servidor recebeu e respondeu com erro;
+ * - nao enviado (`naoEnviado: true`, sem `codigo`): ha PROVA de que o request nunca chegou
+ *   ao servidor (conexao recusada, host/rede inalcancavel, DNS, ou falha antes de escrever o
+ *   request, ex.: conexao/descoberta). Reenviar e seguro;
+ * - ambiguo (`naoEnviado: false`, sem `codigo`): o request pode ter sido processado
+ *   (timeout, conexao fechada/resetada depois do envio, HTTP nao-OK incl. 5xx, content-type
+ *   inesperado, resposta malformada). O resultado e desconhecido; nao reenviar.
  */
 export class ErroMcp extends Error {
   override readonly name = 'ErroMcp';
   constructor(
     message: string,
     readonly codigo?: number,
-    readonly transporte = false,
+    readonly naoEnviado = false,
   ) {
     super(message);
   }

@@ -98,7 +98,10 @@ export async function pedirDeNovo(
 
 /**
  * Le o payload ja verificado pelo SDK. `undefined` = primeira chamada (sem requestState).
- * Payload de outro formato/tool (assinado por nos, mas nao para esta tool) vira -32602.
+ * Estado adulterado/expirado nem chega aqui: o verify do codec falha antes e o SDK
+ * responde -32602. Ja um payload de outro formato (assinado por nos, mas nao para esta
+ * tool) lanca este ProtocolError dentro do handler, e o McpServer converte qualquer
+ * erro do handler em resultado `isError` com a mensagem; nao vira erro JSON-RPC.
  */
 export function lerEstadoSelado(ctx: ServerContext): EstadoEscolhaSala | undefined {
   const bruto = ctx.mcpReq.requestState();

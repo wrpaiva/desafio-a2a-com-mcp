@@ -16,8 +16,16 @@ interface Recebido {
   body: Json;
 }
 
-/** Resposta do falso: `result`, `error` JSON-RPC, ou derrubar a conexao. */
-type Resposta = { result: Json } | { error: { code: number; message: string } } | 'derrubar';
+/**
+ * Resposta do falso: `result`, `error` JSON-RPC, derrubar a conexao (depois de ler o corpo),
+ * nunca responder, ou uma resposta HTTP crua (status/corpo/content-type arbitrarios).
+ */
+type Resposta =
+  | { result: Json }
+  | { error: { code: number; message: string } }
+  | 'derrubar'
+  | 'pendurar'
+  | { http: number; corpo: string; contentType?: string };
 type Roteador = (body: Json) => Resposta;
 
 const PROTOCOLO = '2026-07-28';
@@ -79,6 +87,12 @@ class McpFalso {
           req.socket.destroy();
           return;
         }
+        if (resposta === 'pendurar') return;
+        if ('http' in resposta) {
+          res.writeHead(resposta.http, resposta.contentType === undefined ? {} : { 'content-type': resposta.contentType });
+          res.end(resposta.corpo);
+          return;
+        }
         // Servidores da revisao 2026-07-28 sempre mandam resultType; o SDK cliente exige.
         // tools/list e resources/read sao cacheaveis: ttlMs/cacheScope sao obrigatorios.
         const cache = metodo === 'tools/list' || metodo === 'resources/read' ? { ttlMs: 0, cacheScope: 'private' } : {};
@@ -112,11 +126,13 @@ class McpFalso {
 
 let falso: McpFalso;
 let cliente: ClienteMcp;
+let url: URL;
 
 beforeEach(async () => {
   falso = new McpFalso();
   falso.rotas['tools/list'] = () => ({ result: TOOLS });
-  cliente = criarClienteMcp({ url: await falso.iniciar(), timeoutMs: 5000 });
+  url = await falso.iniciar();
+  cliente = criarClienteMcp({ url, timeoutMs: 5000 });
 });
 
 afterEach(async () => {
@@ -193,7 +209,6 @@ describe('ciclo MRTR', () => {
       chave: 'escolha_de_sala',
       alternativas: ['sala-fusca', 'sala-mirante'],
       requestState: ESTADO,
-      mensagem: 'Escolha uma alternativa.',
     });
   });
 
@@ -285,24 +300,20 @@ describe('resultado completo e erros', () => {
     expect((erro as ErroMcp).codigo).toBe(-32602);
     expect((erro as ErroMcp).message).not.toContain(ESTADO);
     expect((erro as ErroMcp).message).toContain('Invalid or expired requestState');
-    expect((erro as ErroMcp).transporte).toBe(false);
+    expect((erro as ErroMcp).naoEnviado).toBe(false);
   });
 
-  it('falha de rede no retry vira ErroMcp de transporte (sem codigo), sem ecoar o requestState', async () => {
-    falso.rotas['tools/call'] = () => 'derrubar';
-    await cliente.descobrirTools();
-    const erro = await cliente.retomarTool('reservar_sala', ARGS, 'k', { action: 'decline' }, ESTADO).catch((e: unknown) => e);
-    expect(erro).toBeInstanceOf(ErroMcp);
-    expect((erro as ErroMcp).codigo).toBeUndefined();
-    expect((erro as ErroMcp).transporte).toBe(true);
-    expect((erro as ErroMcp).message).not.toContain(ESTADO);
+  it('erro JSON-RPC nao e "nao enviado" (o servidor recebeu e respondeu)', async () => {
+    falso.rotas['tools/call'] = () => ({ error: { code: -32603, message: 'interno' } });
+    const erro = await cliente.chamarTool('reservar_sala', ARGS).catch((e: unknown) => e);
+    expect((erro as ErroMcp).codigo).toBe(-32603);
+    expect((erro as ErroMcp).naoEnviado).toBe(false);
   });
-
-  it('resposta malformada nao e erro de transporte', async () => {
+  it('resposta malformada e ambigua (o servidor pode ter processado)', async () => {
     falso.rotas['tools/call'] = () => ({ result: { isError: 'sim', content: [] } });
     const erro = await cliente.chamarTool('reservar_sala', ARGS).catch((e: unknown) => e);
     expect(erro).toBeInstanceOf(ErroMcp);
-    expect((erro as ErroMcp).transporte).toBe(false);
+    expect((erro as ErroMcp).naoEnviado).toBe(false);
   });
 
   it('falha de rede no tools/call vira ErroMcp e nao e repetida', async () => {
@@ -320,6 +331,76 @@ describe('resultado completo e erros', () => {
     await falso.parar();
     const erro = await cliente.descobrirTools().catch((e: unknown) => e);
     expect(erro).toBeInstanceOf(ErroMcp);
-    expect((erro as ErroMcp).transporte).toBe(true);
+    expect((erro as ErroMcp).naoEnviado).toBe(true);
+  });
+});
+
+/**
+ * Classificacao de falhas do tools/call: `naoEnviado` so com PROVA de que o request
+ * nunca chegou ao servidor; todo o resto e ambiguo (o servidor pode ter reservado).
+ */
+describe('falha no tools/call: nao enviado x ambiguo', () => {
+  async function retomar(c: ClienteMcp = cliente): Promise<ErroMcp> {
+    const erro = await c.retomarTool('reservar_sala', ARGS, 'k', { action: 'accept', content: { sala: 'sala-fusca' } }, ESTADO).catch((e: unknown) => e);
+    expect(erro).toBeInstanceOf(ErroMcp);
+    expect((erro as ErroMcp).codigo).toBeUndefined();
+    expect((erro as ErroMcp).message).not.toContain(ESTADO);
+    return erro as ErroMcp;
+  }
+
+  /**
+   * O pool do fetch ainda pode ter o socket keep-alive que o falso acabou de fechar; um
+   * request nele falha com `UND_ERR_SOCKET other side closed`, que e (corretamente) ambiguo.
+   * Sonda ate o pool descartar o socket e a porta responder ECONNREFUSED.
+   */
+  async function aguardarRecusa(): Promise<void> {
+    for (let i = 0; i < 50; i++) {
+      const codigo = await fetch(url, { method: 'POST', body: '{}' }).then(
+        () => undefined,
+        (e: unknown) => ((e as Error).cause as { code?: string } | undefined)?.code,
+      );
+      if (codigo === 'ECONNREFUSED') return;
+    }
+    throw new Error('a porta do falso nao passou a recusar conexoes');
+  }
+
+  it('(a) conexao recusada (nada ouvindo): naoEnviado', async () => {
+    await cliente.descobrirTools(); // conectado e descoberto; o tools/call e o primeiro a falhar
+    await falso.parar();
+    await aguardarRecusa();
+    expect((await retomar()).naoEnviado).toBe(true);
+  });
+
+  it('(a) MCP fora do ar ja na conexao/descoberta implicita do tools/call: naoEnviado', async () => {
+    await falso.parar();
+    expect((await retomar()).naoEnviado).toBe(true);
+    expect(falso.metodos()).toEqual([]);
+  });
+
+  it('(b) socket derrubado depois que o servidor recebeu o request: ambiguo', async () => {
+    falso.rotas['tools/call'] = () => 'derrubar';
+    await cliente.descobrirTools();
+    expect((await retomar()).naoEnviado).toBe(false);
+    expect(falso.metodos()).toEqual(['tools/list', 'tools/call']); // recebido, sem retry
+  });
+
+  it.each([
+    ['HTTP 500 com corpo JSON-RPC', { http: 500, corpo: '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"x"}}', contentType: 'application/json' }],
+    ['HTTP 502 vazio', { http: 502, corpo: '' }],
+    ['HTTP 200 com content-type inesperado', { http: 200, corpo: 'oi', contentType: 'text/plain' }],
+    ['HTTP 200 com JSON quebrado', { http: 200, corpo: '{"jsonrpc":', contentType: 'application/json' }],
+  ] as const)('(c) %s: ambiguo', async (_nome, resposta) => {
+    falso.rotas['tools/call'] = () => resposta;
+    await cliente.descobrirTools();
+    expect((await retomar()).naoEnviado).toBe(false);
+    expect(falso.metodos()).toEqual(['tools/list', 'tools/call']);
+  });
+
+  it('(d) timeout: ambiguo', async () => {
+    const rapido = criarClienteMcp({ url, timeoutMs: 300 });
+    falso.rotas['tools/call'] = () => 'pendurar';
+    await rapido.descobrirTools();
+    expect((await retomar(rapido)).naoEnviado).toBe(false);
+    expect(falso.metodos()).toEqual(['tools/list', 'tools/call']);
   });
 });

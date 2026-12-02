@@ -5,7 +5,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { ErroDominio } from '../domain/contrato.js';
 
-/** Resultado de sucesso: o texto e exatamente JSON.stringify do structuredContent. */
+/** Resultado de sucesso: o texto e o structuredContent serializado (JSON.stringify, indentado com 2). */
 export function resultadoJson(dados: Record<string, unknown>): CallToolResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(dados, null, 2) }],

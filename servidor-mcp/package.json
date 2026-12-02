@@ -5,14 +5,14 @@
   "type": "module",
   "description": "Servidor MCP (Streamable HTTP, stateless) da Central de Salas.",
   "engines": {
-    "node": ">=24"
+    "node": ">=20"
   },
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "start": "node --enable-source-maps --env-file-if-exists=../.env dist/main.js"
+    "start": "node --enable-source-maps dist/main.js"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "2.1.2",

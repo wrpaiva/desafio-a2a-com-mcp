@@ -122,14 +122,7 @@ function mapearInputRequired(r: Objeto): ResultadoTool {
     throw new ErroMcp('input_required malformado: requestedSchema ausente');
   }
   const alternativas = extrairAlternativas(schema['properties']['sala']);
-  const mensagem = params['message'];
-  return {
-    tipo: 'input_required',
-    chave,
-    alternativas,
-    requestState,
-    ...(typeof mensagem === 'string' ? { mensagem } : {}),
-  };
+  return { tipo: 'input_required', chave, alternativas, requestState };
 }
 
 /** Mapeia o resultado de tools/call (complete ou input_required) para ResultadoTool. */

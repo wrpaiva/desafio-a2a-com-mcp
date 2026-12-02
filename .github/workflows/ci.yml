@@ -54,6 +54,8 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm run build
+      - name: Smoke test de npm run start:mcp e npm run start:agente (scripts/smoke-start.sh)
+        run: bash scripts/smoke-start.sh
       # Sem REQUEST_STATE_SECRET no ambiente: o script gera um em memoria por execucao.
       - name: Rodar o validador (scripts/validar.sh)
         run: bash scripts/validar.sh --sem-build --logs "$RUNNER_TEMP/validar-logs"
@@ -62,6 +64,43 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: validar-logs
+          path: ${{ runner.temp }}/validar-logs
+          if-no-files-found: warn
+          retention-days: 7
+
+  runtime-node:
+    # O enunciado pede Node.js 20 ou superior: prova que o caminho do avaliador
+    # (npm ci, build, npm run start:*, validador) funciona em Node 20 e 22, alem do 24 acima.
+    name: runtime em Node ${{ matrix.node }} (build, npm run start:*, validador)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: node --version && npm --version
+      # engine-strict fica desligado (padrao do npm): se alguma devDependency pedir um
+      # Node mais novo, o npm so avisa (EBADENGINE) e a instalacao segue.
+      - run: npm ci
+      - run: npm run build
+      - name: Smoke test de npm run start:mcp e npm run start:agente (scripts/smoke-start.sh)
+        run: bash scripts/smoke-start.sh
+      - name: Rodar o validador (scripts/validar.sh)
+        run: bash scripts/validar.sh --sem-build --logs "$RUNNER_TEMP/validar-logs"
+      - name: Publicar logs em caso de falha
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: validar-logs-node-${{ matrix.node }}
           path: ${{ runner.temp }}/validar-logs
           if-no-files-found: warn
           retention-days: 7

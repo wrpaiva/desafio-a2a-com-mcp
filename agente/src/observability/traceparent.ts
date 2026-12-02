@@ -88,6 +88,9 @@ export function novoTraceparent(): Traceparent {
 
 export type CamposLog = Readonly<Record<string, string | number | undefined>>;
 
+/** Logger de uma linha (evento + campos), injetado nos modulos; padrao: `logAgente`. */
+export type FuncaoLog = (evento: string, campos?: CamposLog) => void;
+
 /**
  * Chaves cujo valor nunca vai para o log. O `requestState` e opaco e carrega o
  * estado selado da reserva: NUNCA passe um requestState para `logAgente`.

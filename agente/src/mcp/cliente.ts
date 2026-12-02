@@ -12,6 +12,8 @@
  * O que fica aqui: descoberta preguicosa antes do primeiro tools/call, retry MRTR manual
  * (inputResponses + requestState ecoado), mapeamento para o contrato e erros como ErroMcp.
  * Nenhuma chamada e repetida em falha de rede (nada de retry automatico de tools/call).
+ * Toda falha sem codigo JSON-RPC sai com `naoEnviado` (ver provaDeNaoEnvio): so com prova
+ * de que o tools/call nao chegou ao servidor o chamador pode reenviar o mesmo requestState.
  */
 import {
   Client,
@@ -52,27 +54,41 @@ function metaDe(ctx: ContextoChamada | undefined): { _meta?: { traceparent: stri
   return ctx?.traceparent === undefined ? {} : { _meta: { traceparent: ctx.traceparent } };
 }
 
-/** Codigos (string) de SdkError que indicam falha de transporte, nao de protocolo. */
-const CODIGOS_SDK_TRANSPORTE: ReadonlySet<string> = new Set([
-  'REQUEST_TIMEOUT',
-  'CONNECTION_CLOSED',
-  'SEND_FAILED',
-  'NOT_CONNECTED',
+/**
+ * Codigos de erro do sistema (Node/undici) que provam que a conexao TCP nem foi
+ * estabelecida, logo nenhum byte do request saiu. ECONNRESET, EPIPE, ETIMEDOUT,
+ * UND_ERR_SOCKET etc. NAO entram: podem acontecer depois do envio.
+ */
+const CODIGOS_SEM_CONEXAO: ReadonlySet<string> = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
 ]);
 
 /**
- * Falha de transporte, verificada no fio contra o SDK 2.4.0: `TypeError: fetch failed`
- * (conexao recusada/derrubada), SdkError `REQUEST_TIMEOUT` & cia., SdkHttpError
- * (`CLIENT_HTTP_*`: resposta HTTP sem corpo JSON-RPC, ex.: 502 de um proxy) e
- * qualquer erro cuja `cause` seja uma dessas.
+ * Classificador conservador: true so com PROVA de que o request nao chegou ao servidor.
+ * Verificado contra o SDK 2.4.0 e o fetch do Node:
+ * - `TypeError: fetch failed` cuja cadeia `cause` traz um codigo de CODIGOS_SEM_CONEXAO
+ *   (em AggregateError do happy eyeballs, todas as tentativas precisam ser desse tipo);
+ * - SdkError `NOT_CONNECTED` ou o `Error('Not connected')` que `Protocol.request` rejeita
+ *   antes de chamar `transport.send` quando nao ha transporte.
+ * Todo o resto e ambiguo: `REQUEST_TIMEOUT` e `CONNECTION_CLOSED` (o request ja saiu),
+ * `CLIENT_HTTP_NOT_IMPLEMENTED` (o SDK lanca isso para QUALQUER status nao-OK, inclusive
+ * 5xx depois de o servidor ter processado), `CLIENT_HTTP_UNEXPECTED_CONTENT`, JSON quebrado,
+ * `fetch failed` por socket fechado/resetado etc.
  */
-function ehFalhaDeTransporte(erro: unknown, profundidade = 0): boolean {
-  if (erro instanceof TypeError) return true;
-  const codigo = (erro as { code?: unknown } | null)?.code;
-  if (typeof codigo === 'string' && (CODIGOS_SDK_TRANSPORTE.has(codigo) || codigo.startsWith('CLIENT_HTTP_'))) return true;
-  // Ex.: na conexao, SdkError ERA_NEGOTIATION_FAILED com `cause: TypeError('fetch failed')`.
-  const causa = erro instanceof Error ? erro.cause : undefined;
-  return causa !== undefined && profundidade < 3 && ehFalhaDeTransporte(causa, profundidade + 1);
+function provaDeNaoEnvio(erro: unknown, profundidade = 0): boolean {
+  if (profundidade > 5 || !(erro instanceof Error)) return false;
+  const codigo = (erro as { code?: unknown }).code;
+  if (typeof codigo === 'string' && (CODIGOS_SEM_CONEXAO.has(codigo) || codigo === 'NOT_CONNECTED')) return true;
+  if (codigo === undefined && erro.constructor === Error && erro.message === 'Not connected') return true;
+  if (erro instanceof AggregateError && codigo === undefined) {
+    const internos: unknown[] = erro.errors;
+    return internos.length > 0 && internos.every((e) => provaDeNaoEnvio(e, profundidade + 1));
+  }
+  return provaDeNaoEnvio(erro.cause, profundidade + 1);
 }
 
 /** Converte qualquer falha do SDK/transporte em ErroMcp, sem vazar o requestState. */
@@ -82,7 +98,17 @@ function paraErroMcp(erro: unknown, contexto: string, ocultar?: string): ErroMcp
   const mensagem = ocultar ? bruto.split(ocultar).join('[requestState]') : bruto;
   const codigo = (erro as { code?: unknown } | null)?.code;
   if (typeof codigo === 'number') return new ErroMcp(mensagem, codigo);
-  return new ErroMcp(`Falha MCP em ${contexto}: ${mensagem}`, undefined, ehFalhaDeTransporte(erro));
+  return new ErroMcp(`Falha MCP em ${contexto}: ${mensagem}`, undefined, provaDeNaoEnvio(erro));
+}
+
+/**
+ * Falha antes de o tools/call ser escrito (conexao/probe `server/discover`, tools/list da
+ * descoberta implicita): o tools/call comprovadamente nao foi enviado. Erro de protocolo
+ * (codigo numerico) continua erro de protocolo; tool nao anunciada e definitiva e fica fora.
+ */
+function antesDoEnvio(erro: unknown, contexto: string): ErroMcp {
+  const e = paraErroMcp(erro, contexto);
+  return e.codigo === undefined && !e.naoEnviado ? new ErroMcp(e.message, undefined, true) : e;
 }
 
 export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {
@@ -151,18 +177,25 @@ export function criarClienteMcp(opcoes: OpcoesClienteMcp): ClienteMcp {
     ctx: ContextoChamada | undefined,
     ocultar?: string,
   ): Promise<ResultadoTool> {
-    // A descoberta implicita que antecede o primeiro tools/call leva o mesmo traceparent.
-    const anunciadas = await garantirDescoberta(ctx);
+    let anunciadas: ReadonlySet<string>;
+    let c: Client;
+    try {
+      // A descoberta implicita que antecede o primeiro tools/call leva o mesmo traceparent.
+      anunciadas = await garantirDescoberta(ctx);
+      c = await cliente();
+    } catch (erro) {
+      throw antesDoEnvio(erro, `tools/call ${params.name}`);
+    }
     if (!anunciadas.has(params.name)) {
       throw new ErroMcp(`Tool ${params.name} nao anunciada pelo servidor MCP em tools/list`);
     }
     let resultado: unknown;
     try {
-      const c = await cliente();
       resultado = await c.request({ method: 'tools/call', params }, { ...opcoesRequest, allowInputRequired: true });
     } catch (erro) {
       throw paraErroMcp(erro, `tools/call ${params.name}`, ocultar);
     }
+    // Resposta fora do formato: o servidor pode ter processado -> ErroMcp ambiguo (naoEnviado false).
     return mapearResultadoTool(resultado);
   }
 

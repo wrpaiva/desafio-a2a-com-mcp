@@ -28,6 +28,23 @@ interface Envelope<T> {
   readonly expira: number;
 }
 
+const SEGMENTO_BASE64URL = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Exige `v1.<corpo>.<mac>` com cada segmento em base64url canonico (alfabeto URL-safe,
+ * sem padding, sem espaco, bits de sobra zerados). O decoder do SDK usa `atob`, que
+ * ignora os 2 bits baixos do ultimo caractere do MAC de 32 bytes (43 caracteres), aceita
+ * `+`, `/`, `=` e espacos: sem esta checagem, o mesmo MAC tem varias grafias validas.
+ * O corpo ja e coberto pelo HMAC como string, mas a regra vale para os dois segmentos.
+ */
+function codificacaoCanonica(state: string): boolean {
+  const partes = state.split('.');
+  if (partes.length !== 3 || partes[0] !== 'v1') return false;
+  return partes.slice(1).every(
+    (seg) => SEGMENTO_BASE64URL.test(seg) && Buffer.from(seg, 'base64url').toString('base64url') === seg,
+  );
+}
+
 export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: OpcoesCodec = {}): RequestStateCodec<T> {
   const ttl = opcoes.ttlSegundos ?? TTL_REQUEST_STATE_SEGUNDOS;
   if (!Number.isInteger(ttl) || ttl < TTL_MINIMO_SEGUNDOS || ttl > TTL_MAXIMO_SEGUNDOS) {
@@ -49,6 +66,7 @@ export function criarCodecRequestState<T = unknown>(chave: Uint8Array, opcoes: O
     },
     async verify(state: string, ctx: ServerContext): Promise<T> {
       // Falhas sao opacas ('malformed' | 'mac' | 'expired' | 'bind'); o SDK as traduz em -32602.
+      if (!codificacaoCanonica(state)) throw new Error('malformed');
       const envelope = await base.verify(state, ctx);
       if (typeof envelope.expira !== 'number' || envelope.expira < segundos()) throw new Error('expired');
       return envelope.dados;

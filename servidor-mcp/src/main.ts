@@ -16,13 +16,21 @@ function iniciar(config: ConfigServidorMcp): void {
   const handler = criarHandlerMcp({ servico, codec });
   const servidor = criarServidorHttp({ handler });
 
+  // Falha de bind (EADDRINUSE, EACCES...): mensagem clara e exit 1, sem stack trace.
+  servidor.once('error', (erro: NodeJS.ErrnoException) => {
+    const motivo = erro.code === 'EADDRINUSE' ? `porta ${config.porta} ja esta em uso` : erro.message;
+    process.stderr.write(`[servidor-mcp] erro ao abrir o servidor HTTP: ${motivo}\n`);
+    process.exit(1);
+  });
+
   servidor.listen(config.porta, () => {
     process.stderr.write(`[servidor-mcp] ouvindo em http://localhost:${config.porta}${CAMINHO_MCP}\n`);
   });
 
   const encerrar = (sinal: NodeJS.Signals): void => {
     process.stderr.write(`[servidor-mcp] ${sinal} recebido, encerrando\n`);
-    void handler.close().finally(() => servidor.close(() => process.exit(0)));
+    // Para de aceitar conexoes antes de derrubar as abertas; sai quando tudo fechou.
+    servidor.close(() => void handler.close().finally(() => process.exit(0)));
     servidor.closeAllConnections();
   };
   process.once('SIGINT', encerrar);

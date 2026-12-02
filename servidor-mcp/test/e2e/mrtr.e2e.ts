@@ -15,6 +15,17 @@ interface Pedido {
 }
 const CONFLITO: Pedido = { sala: 'sala-garagem', inicio: h('14:00'), fim: h('15:00'), responsavel: 'Marty' };
 
+const ALFABETO_B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** Espera ate `condicao` valer, com teto: nunca pendura; quem chama confere depois. */
+async function esperarAte(condicao: () => boolean, tetoMs = 3000): Promise<void> {
+  const limite = Date.now() + tetoMs;
+  while (!condicao()) {
+    if (Date.now() > limite) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 const vivos: ServidorMcp[] = [];
 async function subir(segredo?: string): Promise<ServidorMcp> {
   const s = await ServidorMcp.iniciar(segredo);
@@ -110,6 +121,29 @@ describe('servidor-mcp e2e (processo real)', () => {
     const r = await s.retomar(CONFLITO, chave, { action: 'accept', content: { sala: 'sala-fusca' } }, adulterar(estado));
     expect(r.body.error?.code, JSON.stringify(r.body)).toBe(-32602);
     expect(r.body.result).toBeUndefined();
+    expect(await livre(s, 'sala-fusca', CONFLITO.inicio, CONFLITO.fim)).toBe(true);
+
+    const ok = await s.retomar(CONFLITO, chave, { action: 'accept', content: { sala: 'sala-fusca' } }, estado);
+    expect(ok.body.result?.resultType, JSON.stringify(ok.body)).toBe('complete');
+    expect(ok.body.result.structuredContent).toMatchObject({ reservado: true, sala: 'sala-fusca' });
+  });
+
+  it('4b. trocar so o ultimo caractere do requestState (qualquer um dos 63) devolve -32602', async () => {
+    const s = await subir();
+    const { chave, estado } = await pausar(s);
+    const ultimo = estado.at(-1)!;
+    const idx = ALFABETO_B64URL.indexOf(ultimo);
+    expect(idx, estado).toBeGreaterThanOrEqual(0);
+    // MAC de 32 bytes = 43 caracteres: os 2 bits baixos do ultimo sobram; o mesmo grupo de 4
+    // decodifica para os mesmos bytes, e era ai que a maleabilidade passava.
+    const mesmoGrupo = ALFABETO_B64URL.slice(idx & ~3, (idx & ~3) + 4).replace(ultimo, '');
+    expect(mesmoGrupo).toHaveLength(3);
+    const aceitos: string[] = [];
+    for (const c of ALFABETO_B64URL.replace(ultimo, '')) {
+      const r = await s.retomar(CONFLITO, chave, { action: 'accept', content: { sala: 'sala-fusca' } }, estado.slice(0, -1) + c);
+      if (r.body.error?.code !== -32602 || r.body.result !== undefined) aceitos.push(`${c}${mesmoGrupo.includes(c) ? ' (mesmo grupo)' : ''}: ${JSON.stringify(r.body)}`);
+    }
+    expect(aceitos).toEqual([]);
     expect(await livre(s, 'sala-fusca', CONFLITO.inicio, CONFLITO.fim)).toBe(true);
 
     const ok = await s.retomar(CONFLITO, chave, { action: 'accept', content: { sala: 'sala-fusca' } }, estado);
@@ -222,8 +256,8 @@ describe('servidor-mcp e2e (processo real)', () => {
     enviados.push(await s.reservar(CONFLITO.sala, CONFLITO.inicio, CONFLITO.fim, 'Marty', { traceparent }));
     enviados.push(await s.mcp('resources/read', { uri: 'politica://uso' }, { traceparent }));
     const metodos = ['tools/list', 'tools/call', 'tools/call', 'resources/read'];
-    // da tempo ao stderr do filho chegar
-    await new Promise((r) => setTimeout(r, 200));
+    // o stderr do filho chega assincrono: espera a linha de cada id (com teto)
+    await esperarAte(() => enviados.every((r) => s.stderr.includes(String(r.id))));
     const linhas = s.stderr.split('\n');
     enviados.forEach((r, i) => {
       const id = String(r.id);

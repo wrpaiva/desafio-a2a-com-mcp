@@ -7,12 +7,10 @@
  * mensagem generica fixa.
  */
 import type { ClienteMcp, ContextoChamada, ResultadoTool } from '../mcp/contrato.js';
-import { filhoDe, type CamposLog } from '../observability/traceparent.js';
+import { filhoDe, type FuncaoLog } from '../observability/traceparent.js';
 import type { Mensagem } from '../task/contrato.js';
 import type { GeradorId } from '../task/ids.js';
 import { registrarArtefato, transitar, type Pendente, type RegistroTarefa } from '../task/registro.js';
-
-export type FuncaoLog = (evento: string, campos?: CamposLog) => void;
 
 export interface DepsPonte {
   readonly clienteMcp: ClienteMcp;
@@ -25,6 +23,8 @@ export const TOOL_RESERVA = 'reservar_sala';
 /** Mensagens fixas (deterministicas) do agente. */
 export const MENSAGENS = {
   falhaMcp: 'Falha ao processar o pedido no servidor MCP',
+  /** Falha ambigua no retry: o servidor pode ter reservado; nada e reenviado. Texto documentado no README. */
+  resultadoDesconhecido: 'Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao',
   respostaInesperada: 'Resposta inesperada do servidor MCP',
   pedidoInvalido: (motivo: string) => `Pedido invalido: ${motivo}`,
   escolhaSemTask:
@@ -60,13 +60,27 @@ export function mudarEstado(
   deps.log('tarefa.estado', { task: reg.id, estado });
 }
 
-/** FAILED com mensagem generica fixa; o detalhe (sanitizado) so vai para o log. */
-export function falharPorErro(reg: RegistroTarefa, erro: unknown, deps: DepsPonte, ocultar?: string): void {
+/** Mensagem do erro para o log, com o requestState (se houver) trocado por `[omitido]`. */
+export function detalheSanitizado(erro: unknown, ocultar?: string): string {
   const bruto = erro instanceof Error ? erro.message : String(erro);
-  const detalhe = ocultar ? bruto.split(ocultar).join('[omitido]') : bruto;
+  return ocultar ? bruto.split(ocultar).join('[omitido]') : bruto;
+}
+
+/**
+ * FAILED com mensagem fixa (padrao: a generica); o detalhe (sanitizado) so vai para o log,
+ * no evento `evento`.
+ */
+export function falharPorErro(
+  reg: RegistroTarefa,
+  erro: unknown,
+  deps: DepsPonte,
+  ocultar?: string,
+  mensagem: string = MENSAGENS.falhaMcp,
+  evento = 'mcp.falha',
+): void {
   const codigo = typeof (erro as { codigo?: unknown } | null)?.codigo === 'number' ? (erro as { codigo: number }).codigo : undefined;
-  deps.log('mcp.falha', { task: reg.id, codigo, erro: detalhe });
-  mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.falhaMcp, deps);
+  deps.log(evento, { task: reg.id, codigo, erro: detalheSanitizado(erro, ocultar) });
+  mudarEstado(reg, 'TASK_STATE_FAILED', mensagem, deps);
 }
 
 function texto(v: unknown): string | undefined {
@@ -92,8 +106,10 @@ export function aplicarResultado(
   deps: DepsPonte,
 ): void {
   if (resultado.tipo === 'input_required') {
-    if (resultado.alternativas.length === 0 || modo === 'recusa') {
-      deps.log('mcp.inesperado', { task: reg.id, tipo: resultado.tipo, alternativas: resultado.alternativas.length });
+    // Pausa em resposta a uma recusa e fora do contrato. (Lista vazia nao chega aqui:
+    // o mapeamento rejeita enum vazio e `const` vira lista de um item.)
+    if (modo === 'recusa') {
+      deps.log('mcp.inesperado', { task: reg.id, tipo: resultado.tipo });
       mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.respostaInesperada, deps);
       return;
     }
@@ -130,19 +146,23 @@ export function aplicarResultado(
   const e = resultado.estruturado ?? {};
   const reserva = texto(e.reserva);
   const sala = texto(e.sala);
-  if (e.reservado !== true || reserva === undefined || sala === undefined || reg.politica === undefined) {
+  const inicio = texto(e.inicio);
+  const fim = texto(e.fim);
+  const responsavel = texto(e.responsavel);
+  if (
+    e.reservado !== true ||
+    reserva === undefined ||
+    sala === undefined ||
+    inicio === undefined ||
+    fim === undefined ||
+    responsavel === undefined ||
+    reg.politica === undefined
+  ) {
     deps.log('mcp.inesperado', { task: reg.id, tipo: 'completo' });
     mudarEstado(reg, 'TASK_STATE_FAILED', MENSAGENS.respostaInesperada, deps);
     return;
   }
-  const conteudo = {
-    reserva,
-    sala,
-    inicio: e.inicio,
-    fim: e.fim,
-    responsavel: e.responsavel,
-    politica: reg.politica,
-  };
+  const conteudo = { reserva, sala, inicio, fim, responsavel, politica: reg.politica };
   registrarArtefato(reg, {
     artifactId: deps.gerarId('art'),
     name: 'reserva',

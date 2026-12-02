@@ -7,11 +7,11 @@
  */
 import { criarAgentCard } from './a2a/card.js';
 import { iniciarDescobertaMcp, servicoAposDescoberta } from './a2a/descoberta.js';
-import { criarServidorA2A, type FuncaoLog } from './a2a/servidor.js';
+import { criarServidorA2A } from './a2a/servidor.js';
 import { criarServicoAgente } from './bridge/index.js';
 import { carregarConfig, ErroConfiguracao, type ConfigAgente } from './config.js';
 import { criarClienteMcp } from './mcp/cliente.js';
-import { logAgente } from './observability/traceparent.js';
+import { logAgente, type FuncaoLog } from './observability/traceparent.js';
 
 const PRAZO_ENCERRAMENTO_MS = 5000;
 
@@ -36,8 +36,14 @@ function iniciar(config: ConfigAgente): void {
       mcp: config.mcpUrl.href,
     });
   });
-  servidor.on('error', (erro) => {
-    log('agente.erro_http', { motivo: erro.message });
+  servidor.on('error', (erro: NodeJS.ErrnoException) => {
+    if (erro.code === 'EADDRINUSE') {
+      process.stderr.write(
+        `[agente] erro: a porta ${config.porta} ja esta em uso (EADDRINUSE); encerre o outro processo ou defina AGENTE_PORT\n`,
+      );
+    } else {
+      log('agente.erro_http', { motivo: erro.message, codigo: erro.code });
+    }
     process.exit(1);
   });
 

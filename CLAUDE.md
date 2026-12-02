@@ -20,17 +20,18 @@ Stack decisions from phase 00:
   - Use `client.request({method:'tools/call',...}, { allowInputRequired: true })`, not `callTool()`, which throws on `input_required` for tools that have an `outputSchema`.
   - The A2A side is a **hand-rolled JSON-RPC handler on `node:http`**, not `@a2a-js/sdk`. That SDK treats a request without an `A2A-Version` header as v0.3, and the validator never sends that header.
 
-All docs and domain strings are in Portuguese. Error messages must match **byte for byte**, without accents (e.g. `Duracao acima do limite: a politica permite no maximo 2 horas`). The canonical list is in `README.md` § "Regras de negócio e semântica de erros" and the constants at the top of `validador/validar.py`.
+All docs and domain strings are in Portuguese. Error messages must match **byte for byte**, without accents (e.g. `Duracao acima do limite: a politica permite no maximo 2 horas`). The canonical list is in the original challenge README (`git show 263f17e:README.md`, § "Regras de negócio e semântica de erros"; the current README no longer has that section) and the constants at the top of `validador/validar.py`.
 
 ## Protected files: never modify
 
-`dados/`, `validador/` and `exemplos/` must not change. The grader runs the original validator from upstream. `README.md` will eventually be replaced by the deliverable README, which needs four sections: Como rodar, Onde a ponte acontece, Decisões técnicas, and Saída do validador (real output, never simulated).
+`dados/`, `validador/` and `exemplos/` must not change. The grader runs the original validator from upstream. `README.md` is the delivery documentation. Keep its four required sections and titles: Como rodar, Onde a ponte acontece, Decisões técnicas, and Saída do validador (real output, never simulated). Its `file:line` references go stale when code moves, so re-check them with `grep -n` after editing `src/`.
 
 ## Commands
 
 npm workspaces (`servidor-mcp`, `agente`), TypeScript 6.0.3 strict with NodeNext ESM, built by `tsc` into `<ws>/dist`, Vitest 4.1.12 and ESLint 10 with typescript-eslint. Pins are exact.
 - TypeScript is capped below 6.1 because typescript-eslint requires that.
-- Vitest stays on 4.x because Vitest 5 does not support Node 25, which is installed locally. CI runs on Node 24.
+- Vitest stays on 4.x because Vitest 5 does not support Node 25, which is installed locally.
+- Node versions: the delivery must RUN on Node ≥20 (the challenge requires it; `engines` is `>=20`, `tsconfig.base.json` targets ES2023). Don't use APIs newer than Node 20 in `src/` (e.g. `Promise.withResolvers`, Set methods, `Object.groupBy`, `process.loadEnvFile`, `--env-file*` flags). Test suites and lint run on Node 24 in CI (ESLint 10 / Vite 8 need ≥20.19).
 
 ```bash
 npm ci
@@ -42,12 +43,13 @@ npm run test:e2e     # build + e2e projects servidor-mcp-e2e, agente-e2e, sistem
 npm run validar:local # scripts/validar.sh: fresh MCP + agent on 7300/7301, official validator (must be 36/36), prints log evidence, checks the secret never hits logs
 npx vitest run servidor-mcp/test/config.test.ts -t "segredo ausente"   # single file / single test
 npx vitest run --project agente                                        # single workspace
-npm run start:mcp    # node servidor-mcp/dist/main.js, loads .env if present (needs REQUEST_STATE_SECRET)
+npm run start:mcp    # node servidor-mcp/dist/main.js; does NOT load .env: export REQUEST_STATE_SECRET (or `set -a; . ./.env; set +a`)
 npm run start:agente # node agente/dist/main.js (AGENTE_PORT=7300, MCP_URL=http://localhost:7301/mcp)
 npm run validar      # the validator command below
+bash scripts/smoke-start.sh   # starts both via npm run start:* on 7311/7310, card 200 + one COMPLETED SendMessage, kills the process groups
 ```
 
-CI (`.github/workflows/ci.yml`) runs npm ci, build, lint, typecheck and test on Node 24. It also fails if `dados/`, `validador/` or `exemplos/` differ from starter commit `263f17e`. `servidor-mcp` exits 1 at startup if the secret is missing, not hex, or shorter than 32 bytes. The config exposes the key as a non-enumerable property, so logging the config never prints it.
+CI (`.github/workflows/ci.yml`) has four jobs: `build-test` (Node 24: npm ci, build, lint, typecheck, test, test:e2e), `validador` (Node 24: smoke-start.sh + validar.sh, 36/36), `runtime-node` (matrix Node 20/22: npm ci, build, smoke-start.sh, validar.sh) and `arquivos-protegidos` (fails if `dados/`, `validador/` or `exemplos/` differ from starter commit `263f17e`). `servidor-mcp` exits 1 at startup if the secret is missing, not hex, or shorter than 32 bytes. The config exposes the key as a non-enumerable property, so logging the config never prints it.
 
 ```bash
 # Conformance validator (36 checks: 01-20 MCP over raw HTTP, 21-36 A2A). Exit 0 only if all pass.
@@ -79,7 +81,7 @@ Ports can be overridden by env var, but the defaults must stay as shown. Require
 
 ### The bridge (what the challenge grades)
 
-1. When `reservar_sala` hits a conflict, the MCP server returns `resultType: "input_required"`. The result holds a single-entry `inputRequests` map (key chosen by the server) containing an `elicitation/create` in `mode: "form"` whose flat `requestedSchema` has `sala` as an `enum` (or `const` if there is one alternative), plus a signed `requestState`. Alternatives are free rooms with capacity ≥ the requested room's, at most 3, sorted by capacity ascending and then id. If there are none, return `isError` with `Sem alternativas disponiveis no intervalo` and no elicitation.
+1. When `reservar_sala` hits a conflict, the MCP server returns `resultType: "input_required"`. The result holds a single-entry `inputRequests` map (key chosen by the server) containing an `elicitation/create` in `mode: "form"` whose flat `requestedSchema` has `sala` as an `enum` (this server always emits `enum`, even with one alternative; the validator also accepts `const`), plus a signed `requestState`. Alternatives are free rooms with capacity ≥ the requested room's, at most 3, sorted by capacity ascending and then id. If there are none, return `isError` with `Sem alternativas disponiveis no intervalo` and no elicitation.
 2. The agent moves the Task to `TASK_STATE_INPUT_REQUIRED`. The message text is exactly `alternativas: <id>, <id>` in enum order (compared byte for byte). It stores `{toolName, originalArguments, inputRequestKey, requestState, alternatives}` per Task. That pending state must never appear in any A2A response (card, artifact, messages, GetTask), so keep a separate public DTO.
 3. On continuation, the agent re-sends the same `tools/call` with a **new JSON-RPC id**, the original arguments, `inputResponses` under the same key (`accept` + `content.sala`, or `decline` for `recusar`), and the `requestState` echoed unchanged. The agent treats `requestState` as opaque: it never decodes or rebuilds it. A choice outside the enum keeps the Task paused and repeats the list.
 4. Outcomes: COMPLETED with artifact `name: "reserva"` (JSON text including `politica`), CANCELED on decline, FAILED on tool `isError`. The exact tool message must be in `status.message`, which is where the validator reads both the pause and the failure text, and it should also be in history. Terminal states are final, and a SendMessage to a terminal Task returns an error.
@@ -91,13 +93,14 @@ Don't make the server call back to the client mid-tool. The stateless transport 
 - Every MCP request carries `_meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`. If either is missing, return `-32602` with HTTP 400. Never infer these from earlier requests.
 - The agent always declares `{"elicitation": {"form": {}}}`. If the client lacks form elicitation and a conflict needs it, the server answers `-32021` with `data.requiredCapabilities` and HTTP 400.
 - Headers mirror the body: `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` (on `tools/call` and `resources/read`). A mismatch returns `-32020`.
-- `requestState` is integrity-protected with HMAC/AEAD using the SDK's official utility, keyed from `REQUEST_STATE_SECRET` (≥32 bytes, never hardcoded), with a TTL of 5–30 min (planned: 15). It carries everything needed to rebuild the request, and the server keeps no pending state. A retry must still work after an MCP server restart, which needs the same secret. A tampered or expired state returns `-32602`. Arguments re-sent on retry are untrusted: use the sealed values or reject.
+- `requestState` is integrity-protected with HMAC/AEAD using the SDK's official utility, keyed from `REQUEST_STATE_SECRET` (≥32 bytes, never hardcoded), with a TTL of 5–30 min (planned: 15). It carries everything needed to rebuild the request, and the server keeps no pending state. A retry must still work after an MCP server restart, which needs the same secret. A tampered or expired state returns `-32602`. The codec's `verify` also rejects non-canonical base64url tokens (`codificacaoCanonica` in `servidor-mcp/src/protocol/request-state.ts`), because the SDK decoder (`atob`) ignores the 2 spare bits of the MAC's last char. Arguments re-sent on retry are untrusted: use the sealed values or reject. Known trade-off: being stateless, a valid `requestState` can be presented more than once until it expires.
 - `decline`/`cancel` gives a `complete` result with no `isError`, `structuredContent` containing `reservado: false` and a `motivo`.
 - An unknown resource URI returns `-32602` (an empty `contents` is forbidden). An unknown tool returns `-32602` or `isError` (either is accepted).
 - Propagate the trace-id from the A2A `traceparent` header into `_meta.traceparent` of every MCP request for that Task. The span-id may change.
 - Paused Tasks are isolated: two concurrent conflicting Tasks each finish with their own `requestState`.
+- Transport failure on the retry: the pause is restored only with proof the request never reached the MCP (connection refused / DNS failure, `provaDeNaoEnvio` in `agente/src/mcp/cliente.ts`). Any ambiguous failure (timeout, connection cut after sending, HTTP non-OK such as 5xx, unexpected response) ends the Task FAILED with exactly `Resultado da reserva desconhecido: o servidor MCP nao confirmou a operacao`, since the server isn't idempotent. The initial `tools/call` follows the same rule (ambiguous → that message; protocol error or provably not sent → generic `Falha ao processar o pedido no servidor MCP`). No automatic retry.
 
-`exemplos/wire/01..11-*.json` are the exact request/response shapes the validator sends and expects. Read them before implementing any endpoint, and when they disagree with the README prose, the wire examples and validator win. Where the two official SDKs differ (error prefix like `Error executing tool <nome>:`, `enum` vs `const`, unknown-tool error style), both forms are accepted, so don't bend the SDK to imitate the other one. If the SDK has a real limitation, document it in the README with evidence instead of rewriting the protocol.
+`exemplos/wire/01..11-*.json` are the exact request/response shapes the validator sends and expects. Read them before implementing any endpoint, and when they disagree with the challenge README prose, the wire examples and validator win. Where the two official SDKs differ (error prefix like `Error executing tool <nome>:`, `enum` vs `const`, unknown-tool error style), both forms are accepted, so don't bend the SDK to imitate the other one. If the SDK has a real limitation, document it in the README with evidence instead of rewriting the protocol.
 
 ## Out of scope
 
